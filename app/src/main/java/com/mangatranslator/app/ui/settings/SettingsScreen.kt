@@ -1104,7 +1104,7 @@ fun SettingsScreen(
         item(key = "privacy") {
             CollapsibleSettingsCard(
                 title = "Privacy (Incognito Mode)",
-                summary = if (incognitoMode) "ACTIVE — Memory only, zero new history" else "OFF — History & cache saved locally",
+                summary = if (incognitoMode) "ACTIVE: Memory only, zero new history" else "OFF: History & cache saved locally",
                 expanded = expandPrivacySection,
                 onToggle = { expandPrivacySection = !expandPrivacySection }
             ) {

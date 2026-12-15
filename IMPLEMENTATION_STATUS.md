@@ -1,4 +1,4 @@
-﻿# Implementation Status — AnnaTranslator (Android AI Comic & Manga Translator)
+﻿# Implementation Status: AnnaTranslator (Android AI Comic & Manga Translator)
 
 Last Updated: 2026-12-06
 
@@ -7,7 +7,7 @@ Last Updated: 2026-12-06
 
 ## Completed
 
-### 00N. Phase 15 — App-Wide Bug Fixes, Pipeline Speedups & Memory/UI Optimizations
+### 00N. Phase 15: App-Wide Bug Fixes, Pipeline Speedups & Memory/UI Optimizations
 - **Inpainting, Typography & ML Pipeline ([BubbleInpainter.kt](app/src/main/java/com/mangatranslator/app/imageprocessing/BubbleInpainter.kt), [CanvasTypesetter.kt](app/src/main/java/com/mangatranslator/app/imageprocessing/CanvasTypesetter.kt), [TypesettingLayoutPlanner.kt](app/src/main/java/com/mangatranslator/app/imageprocessing/TypesettingLayoutPlanner.kt), [OnnxComicDetector.kt](app/src/main/java/com/mangatranslator/app/ml/OnnxComicDetector.kt), [MlKitCjkOcrEngine.kt](app/src/main/java/com/mangatranslator/app/ml/MlKitCjkOcrEngine.kt)):**
   - Fixed `BubbleInpainter.analyzeBorder()` walking top/bottom/left/right edge strips independently via 4 bulk `getPixels` strip reads instead of ~68 interleaved `getPixel` JNI calls, eliminating false `isComplexArtwork` flags on smoothly shaded two-tone speech bubbles, and replaced boxed `mutableListOf<Int>()` diffusion queues with flat primitive `IntArray` buffers and reused `Canvas`.
   - Fixed `CanvasTypesetter` to cache per-style/Devanagari `Typeface` instances, pass active style & Devanagari fonts into `WordTextMeasurer` *before* layout planning, pass `imageDpi`, and compute `strokePaint.strokeWidth` using clamped `effectiveFontSize`; optimized `TypesettingLayoutPlanner` with precompiled `WHITESPACE_REGEX`, pre-split paragraphs, $O(1)$ prefix-sum DP line widths, binary search font sizing, and linear chunk appends.
@@ -21,7 +21,7 @@ Last Updated: 2026-12-06
   - Offloaded `HistoryScreen` & `DocumentGalleryModal` thumbnail/full-page bitmap decoding and `ReaderViewModel` editor/checkpoint IO to `Dispatchers.IO`, prevented HUD padding jumps and preserved page index across swipe/vertical mode toggles in `FullScreenLibraryReaderModal`, prevented `WebpageImageGalleryModal` from passing 3MB `data:` URIs to `CookieManager` or Coil keys, added `apply` dirty indicator & stale-index-safe `Re-OCR` in `RegionEditorScreen`, and prevented `SettingsScreen` 450ms auto-save from resetting active typing buffers while preserving external config sync.
   - Added bounded RAM-only Incognito viewer/editor backing for document & web pages, job-identity-guarded coroutine cleanup (`CoroutineStart.LAZY`), preserved total/completed queue counts across document retry/resume/recovery, kept checkpoints on mid-chapter/mid-doc navigation aborts, cleared stale regions on standalone/document loads, synced Library reader sessions on delete, and expanded unit verification in [Phase15BugFixAndOptTest.kt](app/src/test/java/com/mangatranslator/app/Phase15BugFixAndOptTest.kt) and [BatchTranslationStateTest.kt](app/src/test/java/com/mangatranslator/app/ui/reader/BatchTranslationStateTest.kt).
 
-### 00M. Phase 14 — WebView Fixed-Header Clearance, Redirect Grace Window & Pixiv/JP AdBlock
+### 00M. Phase 14: WebView Fixed-Header Clearance, Redirect Grace Window & Pixiv/JP AdBlock
 - **Lockstep WebView Header Offset Without Scroll Jitter ([ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt)):**
   - Kept `WebView` at `Modifier.fillMaxSize()` (avoiding viewport reflows/jitter during scroll) inside a `clipToBounds()` viewport `Box`, translating `WebView` and standalone image pages downward via `graphicsLayer { translationY = barsAnim * topOverlayHeightPx }` in lockstep with `ReaderSlimOmnibar` so fixed top headers (e.g. Pixiv's menu & search bar) sit clearly below the URL bar and slide back to full-screen (`0f`) on scroll. Added a matching `surface` top backing strip so bar transitions never flash canvas background.
 - **First-Load Redirect Grace Window ([ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt), [MangaWebViewClient.kt](app/src/main/java/com/mangatranslator/app/webview/MangaWebViewClient.kt), [AdBlocker.kt](app/src/main/java/com/mangatranslator/app/webview/AdBlocker.kt)):**
@@ -31,7 +31,7 @@ Last Updated: 2026-12-06
   - Fixed `extraCosmeticSelectorsForHost()` to prioritize **all** matching domain-specific selectors before appending up to `220` global rules.
   - Added Pixiv ad/beacon domains (`ads-pixiv.net`, `pixon.ads-pixiv.net`, `imp.pixiv.net`, `d.pixiv.org`) and JP mobile/comic ad networks (`i-mobile.co.jp`, `nend.net`, `microad.jp`, `fluct.jp`, `genieesspv.jp`, `adingo.jp`, `gmossp-sp.jp`, `ad-stir.com`, `im-apps.net`) to bundled rules, fallback index, and `ad_guard.js`, plus Pixiv-scoped SPA `PR` promo card cleanup protecting headers, navigation, search inputs, and multi-card feeds.
 
-### 00L. Phase 13 — Rolling Dialogue Context, Per-Series Cast & Gender Memory & Pronoun/Gender Rules
+### 00L. Phase 13: Rolling Dialogue Context, Per-Series Cast & Gender Memory & Pronoun/Gender Rules
 - **Rolling Chapter Dialogue Window ([ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt), [SplitMobilePipeline.kt](app/src/main/java/com/mangatranslator/app/imageprocessing/SplitMobilePipeline.kt), [TextBatchTranslator.kt](app/src/main/java/com/mangatranslator/app/domain/engine/TextBatchTranslator.kt)):**
   - Expanded in-memory chapter dialogue carryover to `18` lines (`12` passed in Fast Mode, `18` in Quality/Thinking), excluded `SFX` blocks so sound effects don't crowd dialogue slots, and formatted concise `CJK -> Translation` pairs under `"Previous scene context (do not re-translate):"`.
   - Cleared carryover cleanly on chapter changes, URL changes, closing reader, opening a new PDF/CBZ, and Library clearing.
@@ -40,9 +40,9 @@ Last Updated: 2026-12-06
   - Added `WebChapterSessionFilter.deriveSeriesKey()` unifying Webtoons (`host + title_no`) and slug-based chapter URLs while keeping flat `/chapter/<uuid>` / `/read/<id>` routes chapter-scoped to prevent cross-series contamination.
   - Extended optional `"g"` extraction (`"note": "Male|Female"` only when explicitly confirmed; uncertain notes stripped), capped series entries at `28`, let manual Glossary/Story Context always override auto entries, and added `"Reset Series Cast Memory"` in the Reader `⋮` menu and Quick Controls.
 - **Strict Pronoun & Gender Prompt Rules ([TextBatchTranslator.kt](app/src/main/java/com/mangatranslator/app/domain/engine/TextBatchTranslator.kt), [GeminiTranslationEngine.kt](app/src/main/java/com/mangatranslator/app/domain/engine/GeminiTranslationEngine.kt)):**
-  - Instructed both English and Hindi prompts (Gemini & DeepSeek text pipeline + Gemini Vision fallback) to check CJK gender cues (`俺`/`僕` vs `あたし`, `oppa`/`hyung`/`unnie`/`noona`, `他`/`她`), cast memory, and rolling context—and to prefer gender-neutral phrasing (names, `"they"`, `"that person"`, neutral rephrasing) instead of guessing when ambiguous.
+  - Instructed both English and Hindi prompts (Gemini & DeepSeek text pipeline + Gemini Vision fallback) to check CJK gender cues (`俺`/`僕` vs `あたし`, `oppa`/`hyung`/`unnie`/`noona`, `他`/`她`), cast memory, and rolling context: and to prefer gender-neutral phrasing (names, `"they"`, `"that person"`, neutral rephrasing) instead of guessing when ambiguous.
 
-### 00K. Phase 12.2 — Gemini Timeouts, 503/429 Retries, Model Presets & Home Tile Descender Fix
+### 00K. Phase 12.2: Gemini Timeouts, 503/429 Retries, Model Presets & Home Tile Descender Fix
 - **Network Reliability, Timeouts & Auto-Retry ([OkHttpCancellable.kt](app/src/main/java/com/mangatranslator/app/core/OkHttpCancellable.kt), [GeminiTranslationEngine.kt](app/src/main/java/com/mangatranslator/app/domain/engine/GeminiTranslationEngine.kt), [TextBatchTranslator.kt](app/src/main/java/com/mangatranslator/app/domain/engine/TextBatchTranslator.kt), [OpenAITranslationEngine.kt](app/src/main/java/com/mangatranslator/app/domain/engine/OpenAITranslationEngine.kt)):**
   - Raised OkHttp translation timeouts (`readTimeout = 60s`, `writeTimeout = 60s`; `45s` on CDN media downloads in `TranslationRepository`) and configured `30s` read/write timeouts specifically for `Test Connection`.
   - Updated `GeminiTranslationEngine.testConnection()` to send a minimal `"Reply OK"` payload with `maxOutputTokens = 16` and `thinkingLevel = "low"` (`gemini-3.8-flash` / `gemini-4-*`) or `"minimal"` (`gemini-3.5-flash-lite`) so connection checks return rapidly.
@@ -52,7 +52,7 @@ Last Updated: 2026-12-06
 - **Home Quick-Tile Spacing ([ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt)):**
   - Replaced fixed `74.dp` height on `HomeQuickTile` with `heightIn(min = 82.dp)`, generous `12.dp` vertical padding, and `lineHeight = 16.sp` so the `"g"` descender in **"Image"** never clips.
 
-### 00J. Phase 12.1 — In-App Dark Mode Toggle (`System` / `Light` / `Dark`) & Snapshot Archive
+### 00J. Phase 12.1: In-App Dark Mode Toggle (`System` / `Light` / `Dark`) & Snapshot Archive
 - **Persistent In-App Theme Switching ([TranslationConfig.kt](app/src/main/java/com/mangatranslator/app/domain/model/TranslationConfig.kt), [SecureStorageManager.kt](app/src/main/java/com/mangatranslator/app/data/security/SecureStorageManager.kt), [MainActivity.kt](app/src/main/java/com/mangatranslator/app/MainActivity.kt)):**
   - Added `AppThemeMode` (`SYSTEM`, `LIGHT`, `DARK`, default `SYSTEM`), persisted in `EncryptedSharedPreferences`, and wired live state into `MangaTranslatorTheme(darkTheme = ...)` for instant Light / pure-OLED Dark switching without restarting the app.
 - **Quick & Settings Controls ([ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt), [SettingsScreen.kt](app/src/main/java/com/mangatranslator/app/ui/settings/SettingsScreen.kt)):**
@@ -60,7 +60,7 @@ Last Updated: 2026-12-06
 - **Versioned APK & Source Snapshot System ([save_snapshot.ps1](scripts/save_snapshot.ps1), [build.gradle.kts](build.gradle.kts)):**
   - Added `scripts/save_snapshot.ps1` + `.\gradlew.bat snapshotBackup` to archive timestamped source-only ZIPs (excluding `.gradle`, `app/build`, `releases`, and local keystores) alongside versioned Debug/Release APKs and SHA-256 `SNAPSHOT_INFO.txt` manifests into `releases/`.
 
-### 00I. Phase 12 — Minimalist Home, Light & OLED Dark Themes, Wordmark & Immersive Reader Overhaul
+### 00I. Phase 12: Minimalist Home, Light & OLED Dark Themes, Wordmark & Immersive Reader Overhaul
 - **Transparent AnnaTranslator Wordmark ([anna_wordmark_logo.png](app/src/main/res/drawable-nodpi/anna_wordmark_logo.png)):**
   - Extracted the user's horizontal **AnnaTranslator** wordmark (`873×199`) cleanly into a halo-free transparent PNG (preserving white nib/counter interiors cleanly on both Light `#F8FAFC` and Dark `#0B0F17` surfaces).
 - **Refreshed Light & Pure-OLED Dark Palette ([Theme.kt](app/src/main/java/com/mangatranslator/app/ui/theme/Theme.kt), [HistoryScreen.kt](app/src/main/java/com/mangatranslator/app/ui/history/HistoryScreen.kt)):**
@@ -70,7 +70,7 @@ Last Updated: 2026-12-06
   - Replaced stacked multi-row chrome with `HomeTopBar` (quiet active-model pill + `Tune`), `MinimalHomeScreen` (borderless centered **AnnaTranslator** wordmark, pill URL input with inline `→` Go arrow, 3 equal tonal `Image` / `PDF / CBZ` / `Paste` tiles, optional document resume & 2-item `"Continue Reading"` strip, updated tip), `StandaloneImageTopBar` (`[ ← | Page Title | Tune | × ]`), and `ReaderSlimOmnibar` (`[ URL Pill | Refresh / → | ⋮ ]` with domain+Shield pill when unfocused, select-all `TextFieldValue` + `×` clear on focus, Chrome-style 4-icon strip inside `⋮`, and `"Close Reader / Home"`).
   - Implemented non-reflow overlay top/bottom bar auto-hide (`graphicsLayer` `translationY` + `alpha` without changing WebView height) driven by `WebView.setOnScrollChangeListener` plus tap/handle reveal, exclusive hero gradient on the docked **Translate** CTA, and crisp `WindowInsets(0)` gesture-aware `NavigationBar` dismissal.
 
-### 00H. Phase 11 — AnnaTranslator Branding, Adaptive Icon, Compliance Cleanup & R8 Release Hardening
+### 00H. Phase 11: AnnaTranslator Branding, Adaptive Icon, Compliance Cleanup & R8 Release Hardening
 - **Rebrand & Adaptive Launcher Icons ([strings.xml](app/src/main/res/values/strings.xml), [AndroidManifest.xml](app/src/main/AndroidManifest.xml), [app/build.gradle.kts](app/build.gradle.kts), `res/mipmap-*`):**
   - Rebranded app name to **AnnaTranslator**, set `applicationId = "com.aman.annatranslator"` (keeping `namespace = "com.mangatranslator.app"` cleanly), and added creator & open-source notices in [OpenSourceLicenseInfo.kt](app/src/main/java/com/mangatranslator/app/domain/model/OpenSourceLicenseInfo.kt) / [OpenSourceLicensesDialog.kt](app/src/main/java/com/mangatranslator/app/ui/settings/OpenSourceLicensesDialog.kt).
   - Generated full Android Adaptive Icon layers (`ic_launcher_foreground.png`, `ic_launcher_background.png`, `ic_launcher_monochrome.png`, `mipmap-anydpi-v26/ic_launcher.xml` & `ic_launcher_round.xml`) plus legacy `mdpi`–`xxxhdpi` icons and a 512×512 Play Store icon from Concept 2 (`Panel Brush`).
@@ -78,7 +78,7 @@ Last Updated: 2026-12-06
   - Replaced bundled CC BY-SA / GPL-named filter assets with clean self-authored `core_ad_shield.txt` & `core_privacy_shield.txt` rulesets, stripped explicit adult/site-specific brand names from bundled rules, JS guards, `smart_scroll.js`, and tests, and clearly attributed optional user-triggered EasyList/EasyPrivacy updates (`easylist.to`).
   - Set `android:allowBackup="false"`, softened dialogue tone UI labels & default (`isMatureUncensored = false`) for cleaner store compliance, enabled `isMinifyEnabled = true` (`R8`) + `isShrinkResources = true` on `release`, and verified `:app:testDebugUnitTest`, `:app:assembleDebug`, and `:app:assembleRelease` (`lintVitalRelease` + `minifyReleaseWithR8`) passing.
 
-### 00G. Phase 10 — Chapter Image Isolation, Reader Action Dock & EasyList/EasyPrivacy AdBlock Overhaul
+### 00G. Phase 10: Chapter Image Isolation, Reader Action Dock & EasyList/EasyPrivacy AdBlock Overhaul
 - **Chapter Session Isolation, Full-Res Filtering & Reading Order ([manga_bridge.js](app/src/main/assets/manga_bridge.js), [smart_scroll.js](app/src/main/assets/smart_scroll.js), [MangaJsBridge.kt](app/src/main/java/com/mangatranslator/app/webview/MangaJsBridge.kt), [WebChapterSessionFilter.kt](app/src/main/java/com/mangatranslator/app/webview/WebChapterSessionFilter.kt), [ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt)):**
   - Replaced cumulative page merging (`Images (260)`) with epoch-stamped full-chapter snapshots (`onChapterSnapshot` / `mangaResetChapterSession`), handling SPA (`pushState`/`replaceState`/`popstate`) transitions via `doUpdateVisitedHistory` & `onPageStarted`/`onPageFinished`, pruning stale elements, and preserving canonical DOM reading order.
   - Filtered out homepage browse grids, `.gallerythumb` cards, related/sidebar covers, avatars, banners, ad images, and hidden nodes (`display: none`/`visibility: hidden`), and guarded `runBatchQueue` against mid-batch chapter switches so prior comic images are never translated or saved into Library.
@@ -90,7 +90,7 @@ Last Updated: 2026-12-06
 - **Unit Verification ([WebWorkflowSyncTest.kt](app/src/test/java/com/mangatranslator/app/WebWorkflowSyncTest.kt), [AdBlockEngineTest.kt](app/src/test/java/com/mangatranslator/app/webview/AdBlockEngineTest.kt)):**
   - Verified chapter snapshot isolation, stale-epoch rejection, thumbnail/banner filtering, reading order, `All` toggle selection, bundled EasyList/EasyPrivacy/manga ad blocking, comic CDN preservation, and unsolicited redirect blocking (`40/40` unit tests passing across `14` suites).
 
-### 00F. Phase 9 — Streamlined Provider Roster (Gemini, DeepSeek, DeepL API & Sarvam AI Mayura)
+### 00F. Phase 9: Streamlined Provider Roster (Gemini, DeepSeek, DeepL API & Sarvam AI Mayura)
 - **Removed `GROQ`, `OPENROUTER`, and `OPENAI` ([AppConstants.kt](app/src/main/java/com/mangatranslator/app/core/AppConstants.kt), [TranslationConfig.kt](app/src/main/java/com/mangatranslator/app/domain/model/TranslationConfig.kt), [ProviderRegistry.kt](app/src/main/java/com/mangatranslator/app/domain/engine/ProviderRegistry.kt), [OpenAITranslationEngine.kt](app/src/main/java/com/mangatranslator/app/domain/engine/OpenAITranslationEngine.kt)):**
   - Kept `Google Gemini` (`GEMINI`) and `DeepSeek` (`DEEPSEEK`, including `deepseek-chat` and native `deepseek-reasoner`), removed unused `Groq`, `OpenRouter`, and `OpenAI` providers, and added safe fallback migration in [SecureStorageManager.kt](app/src/main/java/com/mangatranslator/app/data/security/SecureStorageManager.kt) so any previously persisted `GROQ`/`OPENROUTER`/`OPENAI` preference resets cleanly to `GEMINI`.
 - **DeepL API v2 Integration ([TextBatchTranslator.kt](app/src/main/java/com/mangatranslator/app/domain/engine/TextBatchTranslator.kt), [TranslationRepository.kt](app/src/main/java/com/mangatranslator/app/data/repository/TranslationRepository.kt)):**
@@ -100,7 +100,7 @@ Last Updated: 2026-12-06
 - **Unit Verification ([ProviderAndThinkingTest.kt](app/src/test/java/com/mangatranslator/app/domain/engine/ProviderAndThinkingTest.kt)):**
   - Updated provider & thinking tests for the 4-provider roster, `deepseek-chat` vs `deepseek-reasoner`, DeepL `:fx`/Pro URL routing & v2 JSON payload, and Sarvam `mayura:v1` JSON payload (`35/35` unit tests passing).
 
-### 00E. Phase 8 — Smart Comic Scrolling Modes (WebView & Library)
+### 00E. Phase 8: Smart Comic Scrolling Modes (WebView & Library)
 - **Optional Smart Scrolling Engine ([smart_scroll.js](app/src/main/assets/smart_scroll.js), [MangaWebViewClient.kt](app/src/main/java/com/mangatranslator/app/webview/MangaWebViewClient.kt)):**
   - Defaults cleanly to **OFF** (`smartScrollEnabled = false`), keeping normal website layout, navigation, and scrolling completely unchanged unless explicitly enabled.
   - When **ON**, supports **Auto Detect** (tall strips `>= 1.65` aspect -> Vertical Continuous; standard comic pages with RTL/LTR -> Horizontal Paging), **Vertical Continuous** (full-width `height: auto`, zero cropping/splitting for Webtoon/Manhwa), and **Horizontal Paging** (`scroll-snap-type: x mandatory` supporting `RTL` Manga and `LTR` Comic directions).
@@ -108,7 +108,7 @@ Last Updated: 2026-12-06
 - **Settings, Persistence & Quick Controls ([TranslationConfig.kt](app/src/main/java/com/mangatranslator/app/domain/model/TranslationConfig.kt), [SecureStorageManager.kt](app/src/main/java/com/mangatranslator/app/data/security/SecureStorageManager.kt), [SettingsScreen.kt](app/src/main/java/com/mangatranslator/app/ui/settings/SettingsScreen.kt), [ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt), [ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt)):**
   - Persists `smartScrollEnabled` and `SmartScrollMode` (`AUTO` / `VERTICAL` / `HORIZONTAL`) across sessions, wires instant live updates into WebView + Library reader defaults, and exposes toggles in both Settings and **Quick Reader Controls**.
 
-### 00D. Phase 7 — Settings Ergonomics, Safety Guards, Reader Quick Controls & Canvas Support
+### 00D. Phase 7: Settings Ergonomics, Safety Guards, Reader Quick Controls & Canvas Support
 - **Auto-Save & Collapsible Settings (`LazyColumn`) ([SettingsScreen.kt](app/src/main/java/com/mangatranslator/app/ui/settings/SettingsScreen.kt), [ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt)):**
   - Replaced the single eager `verticalScroll` column with a `LazyColumn` of collapsible accordion cards showing compact live summaries when collapsed (`AI Engine, Language & Backend` expanded by default).
   - Added silent immediate auto-save on toggles, chips, radio options, and slider releases plus 450ms debounced auto-save on text inputs (`updateConfig(newConfig, showMessage = false)`), removed duplicate Target Language / Hindi Style blocks, and added a confirmation dialog to Settings → Clear Library.
@@ -119,7 +119,7 @@ Last Updated: 2026-12-06
 - **HTML5 `<canvas>` Comic Panel Detection ([manga_bridge.js](app/src/main/assets/manga_bridge.js)):**
   - Extended `scanImages()`, `mangaReplaceImage()`, and `mangaToggleOriginal()` to snapshot and replace non-tainted comic-sized `<canvas>` panels alongside standard `<img>` and `<picture>` elements.
 
-### 00C. Phase 6 — Webpage Image Quality, DOM Sync, Stale Cache & Browser Navigation Fixes
+### 00C. Phase 6: Webpage Image Quality, DOM Sync, Stale Cache & Browser Navigation Fixes
 - **3-State Image Lifecycle & Full-Resolution Selection ([TranslationConfig.kt](app/src/main/java/com/mangatranslator/app/domain/model/TranslationConfig.kt), [manga_bridge.js](app/src/main/assets/manga_bridge.js), [MangaJsBridge.kt](app/src/main/java/com/mangatranslator/app/webview/MangaJsBridge.kt), [TranslationRepository.kt](app/src/main/java/com/mangatranslator/app/data/repository/TranslationRepository.kt)):**
   - Separated each web image into three explicit internal states on `ComicImageTarget`: `SourceImageState` (`url`, `candidateUrls`, `pageUrl`, `version`, `isLikelyThumbnail`), `TranslationInputState` (`selectedUrl`, `pixelWidth`, `pixelHeight`, `inputSha256`, `sourceVersion`), and `TranslatedOutputState` (`renderedDataUri`, `renderedFilePath`, `historyId`, `inputSha256`, `sourceVersion`, `configSignature`, `domSyncStatus`, `errorMessage`).
   - Upgraded `manga_bridge.js` (`collectCandidates`, `THUMBNAIL_PATTERN`, `HIGHRES_PATTERN`, `<picture><source>`, wrapping `<a href>`) to prefer full-size images over thumbnails, emit updates when an `<img>` upgrades in URL or >25% pixel area after lazy-loading/interaction, and invalidate stale thumbnail translations (`sourceVersion` mismatch).
@@ -130,7 +130,7 @@ Last Updated: 2026-12-06
 - **Browser Back, Forward, Refresh & Android Back Gesture Handling ([ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt), [ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt)):**
   - Added visible **Back**, **Forward**, and **Refresh** buttons plus linear load progress in `CompactUrlBar`, explicit `WebNavigationCommand` routing, chapter-change stale-target clearing (`onWebPageStarted`), and Compose `BackHandler` navigating modals -> tabs -> WebView `goBack()` before closing the browser or exiting the app.
 
-### 00B. Phase 5 — Ad Blocking, OCR Recovery, Hindi Support, Typography, Auto Glossary & Incognito Mode
+### 00B. Phase 5: Ad Blocking, OCR Recovery, Hindi Support, Typography, Auto Glossary & Incognito Mode
 - **1. Ad Blocking & Strict Popup Protection ([AdBlocker.kt](app/src/main/java/com/mangatranslator/app/webview/AdBlocker.kt), [MangaWebViewClient.kt](app/src/main/java/com/mangatranslator/app/webview/MangaWebViewClient.kt), [ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt), [SettingsScreen.kt](app/src/main/java/com/mangatranslator/app/ui/settings/SettingsScreen.kt)):**
   - Added integrated in-app WebView ad & tracker blocking (`AdBlocker` curated domain `HashSet` + ad script/overlay URL patterns + cosmetic overlay CSS hiding) while preserving manga image CDNs and normal navigation.
   - Added Strict Popup Protection (`setSupportMultipleWindows(false)`, `javaScriptCanOpenWindowsAutomatically = false`, `WebChromeClient.onCreateWindow` blocking, `onPermissionRequest` denial, unsolicited download blocking, and non-HTTP/ad redirect blocking).
@@ -150,7 +150,7 @@ Last Updated: 2026-12-06
 - **6. RAM-Only Incognito Mode ([TranslationRepository.kt](app/src/main/java/com/mangatranslator/app/data/repository/TranslationRepository.kt), [ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt), [SettingsScreen.kt](app/src/main/java/com/mangatranslator/app/ui/settings/SettingsScreen.kt)):**
   - Skips Room DB history/cache reads & writes, internal PNG disk writes, and batch checkpoint persistence while active; supports in-memory region editing (`reRenderInMemoryPage`), clears in-memory buffers on exit, leaves existing saved history untouched, and discloses external AI provider & Android system buffer boundaries.
 
-### 00A. Phase 4 — Performance Optimization & UI Responsiveness
+### 00A. Phase 4: Performance Optimization & UI Responsiveness
 - **EncryptedSharedPreferences Off Main Thread ([ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt)):**
   - Moved `secureStorage.loadConfig()` and `checkpointStore.loadCheckpoint()` from synchronous `init {}` to `viewModelScope.launch(Dispatchers.IO)`, eliminating ~200-400ms Android Keystore initialization blocking the main thread on app startup.
   - Moved `secureStorage.saveConfig()` to `Dispatchers.IO` so Settings saves don't freeze the UI.
@@ -161,7 +161,7 @@ Last Updated: 2026-12-06
 - **Reduced Cascading Recompositions ([ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt)):**
   - Extracted stable `activeTab` and `config` local variables from `uiState` to prevent bottom NavigationBar, top bar subtitle, and tab content from recomposing on unrelated state changes (e.g. batch progress updates no longer trigger Settings/Library tab recomposition).
 
-### 00. Phase 3 Upgrades — Advanced Diagnostics, Sound Effects, PDF/CBZ & Quality Resilience
+### 00. Phase 3 Upgrades: Advanced Diagnostics, Sound Effects, PDF/CBZ & Quality Resilience
 - **Advanced Diagnostics & Clean Reader Chrome ([TranslationConfig.kt](app/src/main/java/com/mangatranslator/app/domain/model/TranslationConfig.kt), [ReaderViewModel.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderViewModel.kt), [ReaderScreen.kt](app/src/main/java/com/mangatranslator/app/ui/reader/ReaderScreen.kt), [SettingsScreen.kt](app/src/main/java/com/mangatranslator/app/ui/settings/SettingsScreen.kt)):**
   - Removed the intrusive black metrics/load Snackbar banners and removed inline timing text from `TranslatedPageToolbar`.
   - Moved WebView/translation action buttons inside the viewport container and moved standalone re-translate cleanly into `TranslatedPageToolbar`, fixing the bottom-right `Translate` FAB overlap over `Edit`/`Save`/`Share`.
@@ -172,11 +172,11 @@ Last Updated: 2026-12-06
   - Added `SfxOnomatopoeiaLexicon` scene-aware comic SFX hints, non-destructive `isComplexArtwork` detection in `BubbleInpainter` (automatically preserving original brush art on detailed illustration regions and rendering an adjacent high-contrast SFX pill caption cleanly), plus `RegionEditorScreen` `Keep Orig Art` toggle, arrow repositioning (`offsetXNorm`/`offsetYNorm`), and `Scale` slider.
 - **PDF & CBZ/ZIP Import & Export ([ComicDocumentManager.kt](app/src/main/java/com/mangatranslator/app/data/document/ComicDocumentManager.kt), [PdfExporter.kt](app/src/main/java/com/mangatranslator/app/data/document/PdfExporter.kt), [DocumentGalleryModal.kt](app/src/main/java/com/mangatranslator/app/ui/reader/DocumentGalleryModal.kt), [HistoryScreen.kt](app/src/main/java/com/mangatranslator/app/ui/history/HistoryScreen.kt)):**
   - Added native Android `PdfRenderer` PDF import and `ZipFile` `.cbz`/`.zip` archive import with `SecurityException` / corruption error messages, lazy thumbnail rendering, and incremental high-res page conversion + recycling.
-  - Added single-page, multi-select, and full-document batch translation (with Pause/Resume/Stop/Retry) plus brand-new PDF export via `PdfDocument` (`CreateDocument` picker in both Document Gallery and Library chapters — never overwrites source PDFs).
+  - Added single-page, multi-select, and full-document batch translation (with Pause/Resume/Stop/Retry) plus brand-new PDF export via `PdfDocument` (`CreateDocument` picker in both Document Gallery and Library chapters: never overwrites source PDFs).
 - **Resilience & Caching ([BatchCheckpointStore.kt](app/src/main/java/com/mangatranslator/app/data/local/BatchCheckpointStore.kt), [TextBatchTranslator.kt](app/src/main/java/com/mangatranslator/app/domain/engine/TextBatchTranslator.kt)):**
   - Auto-saves every completed page immediately during batches, persists `SavedBatchCheckpoint` for unexpected exit recovery (`Resume` / `Dismiss` banner on relaunch), and caches unchanged text batches & recurring standalone SFX locally.
 
-### 0A. Phase 2 Upgrades — Readability, Batch Control, Clipboard, Library & Modular AI Providers
+### 0A. Phase 2 Upgrades: Readability, Batch Control, Clipboard, Library & Modular AI Providers
 - **Intelligent Text Fitting & Zero Mid-Word Breaks ([TypesettingLayoutPlanner.kt](app/src/main/java/com/mangatranslator/app/imageprocessing/TypesettingLayoutPlanner.kt), [CanvasTypesetter.kt](app/src/main/java/com/mangatranslator/app/imageprocessing/CanvasTypesetter.kt)):**
   - Replaced naive `StaticLayout` width checks (which silently broke words like `"Finishing"` into `"Finish"`/`"ing"`) with explicit per-token width validation + balanced DP multi-line wrapping (`HYPHENATION_FREQUENCY_NONE`, `BREAK_STRATEGY_SIMPLE`).
   - Added page-wide dialogue baseline normalization (`55th` percentile cap) so ordinary dialogue bubbles maintain cohesive book typography while expressive SFX / short dramatic exclamations preserve larger impactful sizing.
@@ -250,7 +250,7 @@ Last Updated: 2026-12-06
 
 ## Verification & Latency Measurements
 
-### Verified on Windows Host JVM (`:app:testDebugUnitTest` — 25 tests, 0 failures, 0 skipped across 11 suites)
+### Verified on Windows Host JVM (`:app:testDebugUnitTest`: 25 tests, 0 failures, 0 skipped across 11 suites)
 - **`SfxAndDiagnosticsTest` (6/6 passed):** Verified `advancedDiagnosticsEnabled` default `false`, `PipelineMetrics` local/total timing math consistency, `SfxTranslationMode` (`OFF` / `IMPORTANT_ONLY` / `TRANSLATE_ALL`) prominence filtering, `SfxOnomatopoeiaLexicon` hints + junk filtering, preserved original SFX adjacent caption placement + offsets, natural CBZ filename ordering, and `SavedBatchCheckpoint` recovery math.
 - **`TypesettingLayoutPlannerTest` (2/2 passed):** Verified `"Finishing"` never splits mid-word inside narrow vertical speech bubbles and short/medium dialogue sizes stay cohesive while expressive SFX & shouts retain visual prominence.
 - **`ProviderAndThinkingTest` (4/4 passed):** Verified Gemini 3.x `thinkingLevel` vs Gemini 2.5 `thinkingBudget`, zero fake reasoning parameters on non-thinking models, native `reasoning_effort` / `deepseek-reasoner` parameter rules, glossary injection, and `<think>` tag stripping.

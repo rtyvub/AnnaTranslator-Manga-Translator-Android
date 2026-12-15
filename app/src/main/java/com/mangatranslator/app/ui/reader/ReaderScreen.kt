@@ -2727,7 +2727,7 @@ private fun QuickReaderControlsSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Smart Comic Scrolling", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        if (config.smartScrollEnabled) "Enhanced Vertical/Horizontal comic mode ON" else "OFF — Website's original scroll unchanged",
+                        if (config.smartScrollEnabled) "Enhanced Vertical/Horizontal comic mode ON" else "OFF: Website's original scroll unchanged",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

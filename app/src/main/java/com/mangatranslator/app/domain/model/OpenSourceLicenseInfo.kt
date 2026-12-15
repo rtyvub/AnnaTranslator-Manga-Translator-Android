@@ -35,7 +35,7 @@ object OpenSourceLicenses {
         ),
         OpenSourceLicenseEntry(
             name = "Optional Community Filter Lists (External User Update)",
-            license = "CC BY-SA 3.0 / GPL-3.0 (The EasyList Authors — downloaded only when user taps Update)",
+            license = "CC BY-SA 3.0 / GPL-3.0 (The EasyList Authors; downloaded only when user taps Update)",
             role = "Optional external ad/tracker filter subscriptions fetched directly to user device storage on request",
             url = "https://easylist.to/"
         ),
