@@ -1,0 +1,31 @@
+# Gradle & Kotlin build caches / outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*/build/
+captures/
+
+# Local SDK paths, signing keys & secrets (NEVER commit)
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+
+# Local snapshot backups & compiled binary artifacts (upload APKs via GitHub Releases)
+releases/
+*.apk
+*.aab
+*.ap_
+
+# IDE & OS clutter
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Early scratch prototype
+poc_interactive_reader.html
