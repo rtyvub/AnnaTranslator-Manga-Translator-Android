@@ -5,7 +5,7 @@
 AnnaTranslator is built to keep your reading private. There are no developer servers, analytics trackers, accounts, or ad networks inside the app.
 
 ## 1. What Stays on Your Phone
-* **Bubble Detection & CJK OCR:** Speech bubble detection (`detector-v4-s_int8.onnx` via ONNX Runtime) and Japanese/Korean/Chinese text recognition (bundled offline Google ML Kit models) run locally on your Android device.
+* **Bubble Detection & CJK OCR:** Speech bubble detection (`detector-v4-s_int8.onnx` via ONNX Runtime) and Japanese/Korean/Chinese text recognition (bundled offline Google ML Kit models) process images locally on your Android device. Comic images and recognized text are never sent to Google servers by ML Kit.
 * **History & Library:** Saved translated pages, bubble edits, and reading settings are stored locally on your device.
 * **API Keys:** Any API key you enter (Google Gemini, DeepSeek, DeepL, or Sarvam AI) is encrypted on your phone with Android `EncryptedSharedPreferences` backed by the Android Keystore (`AES256-GCM`). Keys are never sent to the app developer.
 
@@ -22,8 +22,8 @@ AnnaTranslator is built to keep your reading private. There are no developer ser
 ## 3. Incognito Mode
 When **Incognito Mode** is enabled, translated pages, library entries, WebView cache/history/cookies, and batch checkpoints are kept out of persistent app storage (note that your chosen external AI API provider still receives the dialogue text required to translate).
 
-## 4. No Ads SDKs & No Tracking
-AnnaTranslator includes zero third-party advertising SDKs, crash telemetry SDKs, or behavioral trackers.
+## 4. Zero Ads & Zero Developer Tracking
+AnnaTranslator includes zero third-party advertising SDKs, crash telemetry SDKs, or developer analytics. As documented by Google for Android ML Kit Text Recognition (`com.google.mlkit:text-recognition-*`), Google's bundled ML Kit runtime automatically sends basic device and app performance diagnostics (encrypted in transit via HTTPS) for SDK health monitoring; no user images or recognized comic text are ever included.
 
 ## 5. Contact
 If you have privacy questions, please open an issue on [GitHub Issues](https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android/issues).

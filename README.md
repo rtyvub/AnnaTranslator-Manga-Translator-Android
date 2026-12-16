@@ -9,12 +9,14 @@
 # AnnaTranslator
 
 **Read and translate Japanese manga, Korean webtoons, and Chinese manhua directly on Android.**  
-No ads, no subscriptions, and no tracking. Bubble detection runs offline on your phone, and you plug in your own free AI API key.
+No ads, no subscriptions, and no developer tracking. Bubble detection and CJK OCR run offline on your phone; just plug in your own free AI API key.
 
 <p>
   <img src="https://img.shields.io/badge/Android-8.0%2B-00C49A?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/Version-v2.0.0-0066E6?style=for-the-badge" alt="Version v2.0.0" />
-  <img src="https://img.shields.io/badge/Ads_%26_Trackers-Zero-10B981?style=for-the-badge" alt="Zero Ads" />
+  <a href="https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android/releases/latest">
+    <img src="https://img.shields.io/github/v/release/rtyvub/AnnaTranslator-Manga-Translator-Android?style=for-the-badge&color=0066E6&label=Release" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Ads-Zero-10B981?style=for-the-badge" alt="Zero Ads" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-334155?style=for-the-badge" alt="Apache-2.0 License" />
 </p>
 
@@ -42,8 +44,8 @@ No ads, no subscriptions, and no tracking. Bubble detection runs offline on your
 Never installed an Android app from GitHub before? It only takes **3 quick steps**:
 
 1. **Download the `.apk` file**  
-   Open the **[Latest Release page](https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android/releases/latest)** and tap **`AnnaTranslator-v2.0.0.apk`**.  
-   *(There is only one APK file, and it works on all Android 8.0+ phones.)*
+   Open the **[Latest Release page](https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android/releases/latest)** and tap the **`.apk`** file under Assets.  
+   *(One universal APK for all Android 8.0+ phones. Offline bubble detection and Japanese/Korean/Chinese OCR models are bundled inside, so there are no extra model downloads after installing.)*
 2. **Install it on your phone**  
    Tap the downloaded file in Chrome or your Files app. If Android asks *"For your security, your phone isn't allowed to install unknown apps"*, tap **Settings → Allow from this source**, then hit **Install**.
 3. **Add your free Gemini API key**  
@@ -106,13 +108,15 @@ You stay in full control of which API key you use. AnnaTranslator never routes y
    └─► 5. Inpaint & Typeset    (Adaptive border flood + Canvas static-layout lettering)
 ```
 
-### Build From Source
+### Build & APK Verification
 ```bash
 git clone https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android.git
 cd AnnaTranslator-Manga-Translator-Android
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 ```
+* Requires **Android SDK 36** to compile from source; run `./gradlew :app:assembleDebug` if building locally without a release `keystore.properties`.
 * To sign release builds, create a local `keystore.properties` file (ignored by Git) with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`.
+* **Official Release Signing SHA-256:** `58614e2e7cbba0c965995f95c65456ae4ffb4a088d25ccb1605a3f23c8170c5c`
 * See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for PC GPU backend setup and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for architecture notes and open-source notices.
 
 </details>
@@ -121,4 +125,6 @@ cd AnnaTranslator-Manga-Translator-Android
 
 <div align="center">
   Built for manga &amp; webtoon readers · Licensed under <a href="LICENSE">Apache-2.0</a> · <a href="PRIVACY.md">Privacy Policy</a>
+  <br />
+  <sub>AnnaTranslator is a translation utility and does not host, store, or distribute any copyrighted comics.</sub>
 </div>
