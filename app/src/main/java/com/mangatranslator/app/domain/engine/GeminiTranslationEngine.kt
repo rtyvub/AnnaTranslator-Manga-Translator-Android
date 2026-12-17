@@ -53,18 +53,10 @@ class GeminiTranslationEngine(
     }
 
     private fun buildPrompt(config: TranslationConfig): String {
-        val ratingRule = if (config.isMatureUncensored) {
-            "RATING: 18+ MATURE. Do NOT sanitize or censor curse words, crude slang, profanity, or sexual innuendos. Translate raw vulgarity directly."
-        } else {
-            "RATING: ALL AGES. Keep dialogue broadcast-safe without heavy profanity."
-        }
-
-        val honorificRule = if (config.preserveHonorifics) {
-            "HONORIFICS: Preserve authentic Asian honorifics (-san, -kun, -chan, -senpai, hyung, oppa, noona, gege, shifu)."
-        } else {
-            "HONORIFICS: Localize honorifics naturally into western conversational English."
-        }
-
+        val baseAndTone = TranslationTonePrompts.buildLlmBasePrompt(
+            config = config,
+            sfxRule = "Translate comic sound effects & mimetics vividly into matching target SFX where present."
+        )
         val contextRule = if (config.storyContextHint.isNotBlank()) {
             "STORY CONTEXT: ${config.storyContextHint}."
         } else ""
@@ -73,10 +65,7 @@ class GeminiTranslationEngine(
         } else ""
 
         return """
-            You are a master comic scanlator and OCR translator.
-            $ratingRule
-            $honorificRule
-            GENRE TONE: ${config.genreTone.uppercase()}.
+            $baseAndTone
             GENDER & PRONOUNS: Check visual + CJK cues (俺/僕 vs あたし, oppa/hyung/noona/unnie, titles) before choosing he/she or gendered phrasing; when genuinely ambiguous, use neutral phrasing (name, 'they', or 'that person') instead of guessing.
             $contextRule
             $glossaryRule
@@ -88,7 +77,7 @@ class GeminiTranslationEngine(
                   "id": 1,
                   "box_2d": [ymin, xmin, ymax, xmax], // 0-1000 scale
                   "original_text": "source text",
-                  "english_translation": "NATURAL ENGLISH DIALOGUE",
+                  "english_translation": "NATURAL TRANSLATED DIALOGUE",
                   "text_type": "dialogue",
                   "background_color_hint": "white" or "black"
                 }
@@ -121,6 +110,9 @@ class GeminiTranslationEngine(
                         }
                     })
                 }
+                if (config.effectiveTone().isUncensored || config.isMatureUncensored) {
+                    put("safetySettings", TranslationTonePrompts.buildGeminiSafetySettings())
+                }
                 putJsonObject("generationConfig") {
                     put("response_mime_type", "application/json")
                     put("temperature", 0.1)
@@ -151,13 +143,23 @@ class GeminiTranslationEngine(
                 }
 
                 val rootJson = jsonParser.parseToJsonElement(bodyString).jsonObject
-                val textResponse = rootJson["candidates"]?.jsonArray?.firstOrNull()
-                    ?.jsonObject?.get("content")?.jsonObject
+                val promptBlock = rootJson["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
+                val firstCand = rootJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                val finishReason = firstCand?.get("finishReason")?.jsonPrimitive?.content
+                val textResponse = firstCand?.get("content")?.jsonObject
                     ?.get("parts")?.jsonArray?.lastOrNull { p ->
                         p.jsonObject["thought"]?.jsonPrimitive?.content != "true" && p.jsonObject["text"] != null
                     }?.jsonObject?.get("text")?.jsonPrimitive?.content
 
                 if (textResponse.isNullOrBlank()) {
+                    val blockReason = promptBlock ?: finishReason?.takeIf {
+                        it == "SAFETY" || it == "PROHIBITED_CONTENT" || it == "BLOCKLIST"
+                    }
+                    if (!blockReason.isNullOrBlank()) {
+                        return@executeCancellableWithRetry NetworkResult.Error(
+                            "[GEMINI_SAFETY_BLOCK] Gemini safety filter blocked this page ($blockReason). Try DeepSeek for explicit content."
+                        )
+                    }
                     return@executeCancellableWithRetry NetworkResult.Error("Gemini returned an empty response.")
                 }
 

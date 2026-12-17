@@ -93,6 +93,7 @@ class AdBlockEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initStarted = AtomicBoolean(false)
+    private val loadLock = Any()
     @Volatile
     private var diskLoaded = false
 
@@ -104,10 +105,16 @@ class AdBlockEngine {
     fun hasLoadedFromDisk(): Boolean = diskLoaded
 
     fun initializeAsync(context: Context) {
+        val appCtx = context.applicationContext
         if (!initStarted.compareAndSet(false, true)) return
         scope.launch {
-            loadFromStorageAndAssets(context.applicationContext)
+            loadFromStorageAndAssets(appCtx)
         }
+    }
+
+    fun ensureLoadedSync(context: Context) {
+        if (diskLoaded) return
+        loadFromStorageAndAssets(context.applicationContext)
     }
 
     suspend fun reloadFromDisk(context: Context): FilterRuleStats = withContext(Dispatchers.IO) {
@@ -172,40 +179,42 @@ class AdBlockEngine {
     }
 
     private fun loadFromStorageAndAssets(context: Context) {
-        val builder = RuleIndexBuilder()
-        var customUsed = false
+        synchronized(loadLock) {
+            val builder = RuleIndexBuilder()
+            var customUsed = false
 
-        val bundledAssets = listOf(
-            "adblock/core_ad_shield.txt",
-            "adblock/core_privacy_shield.txt"
-        )
-        for (assetPath in bundledAssets) {
-            runCatching {
-                context.assets.open(assetPath).use { input ->
-                    BufferedReader(InputStreamReader(input)).use { reader ->
-                        reader.lineSequence().forEach { builder.addLine(it) }
-                    }
-                }
-            }
-        }
-
-        val customDir = File(context.filesDir, "adblock")
-        listOf("easylist_remote.txt", "easyprivacy_remote.txt").forEach { fileName ->
-            val file = File(customDir, fileName)
-            if (file.exists() && file.length() > 0L) {
-                customUsed = true
+            val bundledAssets = listOf(
+                "adblock/core_ad_shield.txt",
+                "adblock/core_privacy_shield.txt"
+            )
+            for (assetPath in bundledAssets) {
                 runCatching {
-                    file.bufferedReader().useLines { lines ->
-                        lines.forEach { builder.addLine(it) }
+                    context.assets.open(assetPath).use { input ->
+                        BufferedReader(InputStreamReader(input)).use { reader ->
+                            reader.lineSequence().forEach { builder.addLine(it) }
+                        }
                     }
                 }
             }
-        }
 
-        val built = builder.build(hasCustomUpdates = customUsed)
-        if (built.stats.totalRules > 0) {
-            activeIndex = built
-            diskLoaded = true
+            val customDir = File(context.filesDir, "adblock")
+            listOf("easylist_remote.txt", "easyprivacy_remote.txt").forEach { fileName ->
+                val file = File(customDir, fileName)
+                if (file.exists() && file.length() > 0L) {
+                    customUsed = true
+                    runCatching {
+                        file.bufferedReader().useLines { lines ->
+                            lines.forEach { builder.addLine(it) }
+                        }
+                    }
+                }
+            }
+
+            val built = builder.build(hasCustomUpdates = customUsed)
+            if (built.stats.totalRules > 0) {
+                activeIndex = built
+                diskLoaded = true
+            }
         }
     }
 
@@ -287,8 +296,16 @@ class AdBlockEngine {
             val explicitPixelOrAdImage = "/pagead/" in lowerPath ||
                 "/ads/banner" in lowerPath ||
                 "/ad-banner" in lowerPath ||
+                "/ads/deliver" in lowerPath ||
                 "/tracking-pixel" in lowerPath ||
-                "/pixel.gif" in lowerPath
+                "/pixel.gif" in lowerPath ||
+                (isThirdParty && (
+                    "/delivery/ck.php" in lowerPath ||
+                        "/afr.php" in lowerPath ||
+                        "/avw.php" in lowerPath ||
+                        "?zoneid=" in lowerUrl ||
+                        "&zoneid=" in lowerUrl
+                    ))
             if (!explicitPixelOrAdImage) {
                 // Still check domain-specific path rules if the CDN host itself has scoped rules
                 checkDomainScopedRules(index, reqHost, lowerUrl, pageHost, isThirdParty, resourceKind)?.let {
@@ -491,6 +508,22 @@ class AdBlockEngine {
             "||onclickmax.com^",
             "||adspyglass.com^",
             "||plugrush.com^",
+            "||juicyads.com^",
+            "||jads.co^",
+            "||trafficjunky.net^",
+            "||trafficjunky.com^",
+            "||trafficstars.com^",
+            "||eroadvertising.com^",
+            "||traffichaus.com^",
+            "||pemsrv.com^",
+            "||syndication.realsrv.com^",
+            "||clickadilla.com^",
+            "||adxad.com^",
+            "||pushub.net^",
+            "||notifpush.com^",
+            "||crakrevenue.com^",
+            "||adtng.com^",
+            "||a-ads.com^",
             "||ads-pixiv.net^",
             "||pixon.ads-pixiv.net^",
             "||imp.pixiv.net^",
@@ -720,7 +753,7 @@ class AdBlockEngine {
     }
 
     companion object {
-        private const val MAX_REMOTE_LINES_PER_LIST = 28_000
+        private const val MAX_REMOTE_LINES_PER_LIST = 75_000
         private const val MAX_GLOBAL_COSMETIC_SELECTORS = 220
 
         private fun packFourChars(c0: Char, c1: Char, c2: Char, c3: Char): Long {

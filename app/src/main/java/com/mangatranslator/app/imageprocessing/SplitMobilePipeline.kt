@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.mangatranslator.app.core.NetworkResult
 import com.mangatranslator.app.domain.engine.TextBatchTranslator
 import com.mangatranslator.app.domain.model.DetectedRegion
+import com.mangatranslator.app.domain.model.OcrTextBlock
 import com.mangatranslator.app.domain.model.PageTranslationResponse
 import com.mangatranslator.app.domain.model.PipelineMetrics
 import com.mangatranslator.app.domain.model.ReadingOrder
@@ -12,6 +13,8 @@ import com.mangatranslator.app.domain.model.TextType
 import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.ml.ComicDetector
 import com.mangatranslator.app.ml.MlKitCjkOcrEngine
+import com.mangatranslator.app.ml.PairedTextRegion
+import com.mangatranslator.app.ml.RawDetectorBox
 import com.mangatranslator.app.ml.ReadingOrderSorter
 
 /**
@@ -82,15 +85,16 @@ class SplitMobilePipeline(
         )
         val orderedRegions = ReadingOrderSorter.sortRegions(pairedRegions, provisionalOrder)
 
-        // Stage 2: On-device Offline CJK OCR
+        // Stage 2: On-device Offline CJK OCR + supplemental missed CJK discovery
         onStageProgress("Reading CJK text offline (ML Kit)…")
-        val ocrOut = ocrEngine.recognizeRegions(
+        val rawOcrOut = ocrEngine.recognizeRegions(
             pageBitmap = originalBitmap,
             orderedRegions = orderedRegions,
-            sourceLanguage = config.sourceLanguage
+            sourceLanguage = config.sourceLanguage,
+            sfxMode = config.sfxTranslationMode
         )
 
-        if (ocrOut.blocks.isEmpty()) {
+        if (rawOcrOut.blocks.isEmpty()) {
             return NetworkResult.Error("NO_LOCAL_OCR_TEXT")
         }
 
@@ -98,9 +102,11 @@ class SplitMobilePipeline(
             imageWidth = originalBitmap.width,
             imageHeight = originalBitmap.height,
             sourceLanguage = config.sourceLanguage,
-            scriptHint = ocrOut.detectedScriptHint,
+            scriptHint = rawOcrOut.detectedScriptHint,
             readingDirectionMode = config.readingDirectionMode
         )
+        val sortedOcrBlocks = sortOcrBlocks(rawOcrOut.blocks, finalReadingOrder)
+        val ocrOut = rawOcrOut.copy(blocks = sortedOcrBlocks)
 
         // Pause checkpoint before remote network translation if user requested pause
         onBeforeRemoteCall()
@@ -186,6 +192,37 @@ class SplitMobilePipeline(
     }
 
     companion object {
+        internal fun sortOcrBlocks(
+            blocks: List<OcrTextBlock>,
+            readingOrder: ReadingOrder
+        ): List<OcrTextBlock> {
+            if (blocks.size <= 1) return blocks.mapIndexed { idx, b -> b.copy(id = idx + 1) }
+            val tempPaired = blocks.map { b ->
+                val y1 = b.textBox2d.getOrElse(0) { 0 }
+                val x1 = b.textBox2d.getOrElse(1) { 0 }
+                val y2 = b.textBox2d.getOrElse(2) { y1 + 1 }
+                val x2 = b.textBox2d.getOrElse(3) { x1 + 1 }
+                PairedTextRegion(
+                    textBox = RawDetectorBox(
+                        classId = ReadingOrderSorter.CLASS_TEXT_FREE,
+                        confidence = b.confidence,
+                        ymin = y1,
+                        xmin = x1,
+                        ymax = y2,
+                        xmax = x2
+                    ),
+                    parentBubble = null,
+                    textType = b.textType,
+                    isVertical = b.isVertical
+                ) to b
+            }
+            val blockByPaired = tempPaired.toMap()
+            val sortedPaired = ReadingOrderSorter.sortRegions(tempPaired.map { it.first }, readingOrder)
+            return sortedPaired.mapIndexedNotNull { idx, paired ->
+                blockByPaired[paired]?.copy(id = idx + 1)
+            }
+        }
+
         internal fun formatCarryoverDialogueLines(regions: List<DetectedRegion>): List<String> {
             return regions
                 .filter { it.textType != TextType.SFX && !it.isHidden && it.englishTranslation.isNotBlank() }

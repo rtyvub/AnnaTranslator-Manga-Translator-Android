@@ -3,6 +3,11 @@ package com.mangatranslator.app.ui.reader
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -13,12 +18,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +38,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,11 +55,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -57,6 +76,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -67,8 +87,10 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +108,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -99,15 +122,21 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.mangatranslator.app.R
 import com.mangatranslator.app.core.AppConstants
+import com.mangatranslator.app.data.local.LibraryGrouper
 import com.mangatranslator.app.data.local.LibrarySeriesGroup
 import com.mangatranslator.app.data.local.SavedBatchCheckpoint
+import com.mangatranslator.app.data.security.SavedBookmark
 import com.mangatranslator.app.domain.model.AppThemeMode
 import com.mangatranslator.app.domain.model.DomSyncStatus
+import com.mangatranslator.app.domain.model.OmnibarSearchEngine
 import com.mangatranslator.app.domain.model.PipelineMetrics
 import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ProgressEdge
@@ -124,7 +153,7 @@ import com.mangatranslator.app.webview.MangaJsBridge
 import com.mangatranslator.app.webview.MangaWebViewClient
 
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun ReaderScreen(
     viewModel: ReaderViewModel,
@@ -144,6 +173,7 @@ fun ReaderScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewClientRef by remember { mutableStateOf<MangaWebViewClient?>(null) }
+    var mobileDefaultUa by remember { mutableStateOf<String?>(null) }
     var factoryInitialLoadedUrl by remember { mutableStateOf<String?>(null) }
     var showQuickControls by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -207,6 +237,19 @@ fun ReaderScreen(
             WebNavAction.RELOAD -> wv.reload()
             WebNavAction.BACK -> if (wv.canGoBack()) wv.goBack()
             WebNavAction.FORWARD -> if (wv.canGoForward()) wv.goForward()
+        }
+    }
+
+    LaunchedEffect(uiState.isDesktopMode, webViewRef, mobileDefaultUa) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val baseMobile = mobileDefaultUa ?: return@LaunchedEffect
+        val targetUa = if (uiState.isDesktopMode) MangaWebViewClient.DESKTOP_USER_AGENT else baseMobile
+        if (wv.settings.userAgentString != targetUa) {
+            wv.settings.userAgentString = targetUa
+            viewModel.setUserAgent(targetUa)
+            if (uiState.currentUrl != null) {
+                wv.reload()
+            }
         }
     }
 
@@ -346,9 +389,24 @@ fun ReaderScreen(
     }
     val barsAnimState = animateFloatAsState(
         targetValue = if (barsShown) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "reader_chrome_anim"
     )
+    val barHideScrollPx = remember(density) { with(density) { 48.dp.toPx().roundToInt() } }
+    val barShowScrollPx = remember(density) { with(density) { 40.dp.toPx().roundToInt() } }
+    val barTopRevealPx = remember(density) { with(density) { 16.dp.toPx().roundToInt() } }
+
+    val bottomDockClearanceCssPx = remember(density, bottomNavTotalHeightPx, bottomToolsHeightPx, hasActiveContent) {
+        if (!hasActiveContent) {
+            0
+        } else {
+            val navDp = with(density) {
+                val measured = bottomNavTotalHeightPx + bottomToolsHeightPx
+                if (measured > 0) measured.toDp().value.roundToInt() else 68
+            }
+            (navDp + 76).coerceIn(136, 260)
+        }
+    }
 
     LaunchedEffect(
         webViewRef,
@@ -360,8 +418,19 @@ fun ReaderScreen(
         webViewClientRef?.updateAdBlockConfig(
             enabled = config.adBlockEnabled,
             strictPopups = config.popupBlockStrict,
-            allowlistRaw = config.adBlockAllowlist
+            allowlistRaw = config.adBlockAllowlist,
+            webView = webViewRef
         )
+    }
+
+    LaunchedEffect(
+        webViewRef,
+        webViewClientRef,
+        bottomDockClearanceCssPx,
+        uiState.standaloneOriginalBitmap
+    ) {
+        if (uiState.standaloneOriginalBitmap != null) return@LaunchedEffect
+        webViewClientRef?.updateBottomClearance(webViewRef, bottomDockClearanceCssPx)
     }
 
     LaunchedEffect(
@@ -450,11 +519,59 @@ fun ReaderScreen(
                             }
                         }
 
+                        uiState.pendingDeepSeekFallback?.let { dsFallback ->
+                            if (!uiState.isTranslating) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Gemini safety filter blocked this page. Retry with DeepSeek?",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(
+                                                onClick = { viewModel.retryWithDeepSeekFallback() },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Text("Retry w/ DeepSeek", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.dismissDeepSeekFallback() },
+                                                modifier = Modifier.size(26.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val homeContinueGroups = remember(libraryGroups) {
+                            LibraryGrouper.selectContinueReadingGroups(libraryGroups, limit = 2)
+                        }
                         MinimalHomeScreen(
                             addressInput = uiState.addressBarInput,
                             activeDocTitle = uiState.activeDocumentSession?.let { "${it.title} (${it.translatedCount}/${it.totalPages})" },
-                            recentGroups = libraryGroups.take(2),
+                            recentGroups = homeContinueGroups,
+                            bookmarks = if (config.incognitoMode) emptyList() else uiState.bookmarks,
+                            searchEngine = config.omnibarSearchEngine,
                             onAddressChange = { viewModel.updateAddressInput(it) },
+                            onOpenBookmark = { url -> viewModel.loadUrl(url) },
+                            onRemoveBookmark = { url -> viewModel.removeBookmark(url) },
                             onPickImage = { imagePickerLauncher.launch("image/*") },
                             onPasteImage = { viewModel.pasteImageFromClipboard() },
                             onPickDocument = {
@@ -516,6 +633,7 @@ fun ReaderScreen(
                                         contentScale = ContentScale.FillWidth,
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    Spacer(Modifier.height(bottomNavReservedDp + 76.dp))
                                 }
                             }
 
@@ -551,29 +669,106 @@ fun ReaderScreen(
                                                     javaScriptCanOpenWindowsAutomatically = false
                                                     cacheMode = WebSettings.LOAD_DEFAULT
                                                 }
-                                                viewModel.setUserAgent(settings.userAgentString)
+                                                val baseUa = settings.userAgentString
+                                                if (mobileDefaultUa == null) {
+                                                    mobileDefaultUa = baseUa
+                                                }
+                                                val effectiveUa = if (uiState.isDesktopMode) {
+                                                    MangaWebViewClient.DESKTOP_USER_AGENT
+                                                } else baseUa
+                                                if (settings.userAgentString != effectiveUa) {
+                                                    settings.userAgentString = effectiveUa
+                                                }
+                                                viewModel.setUserAgent(effectiveUa)
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                                                    requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+                                                }
 
                                                 var scrollAccum = 0
+                                                var lastBarToggleMs = 0L
                                                 setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
                                                     val dy = scrollY - oldScrollY
-                                                    if (scrollY <= 24) {
+                                                    if (scrollY <= barTopRevealPx) {
                                                         scrollAccum = 0
-                                                        readerBarsVisible = true
+                                                        if (!readerBarsVisible) {
+                                                            readerBarsVisible = true
+                                                            lastBarToggleMs = SystemClock.uptimeMillis()
+                                                        }
                                                         return@setOnScrollChangeListener
                                                     }
                                                     if ((dy > 0 && scrollAccum < 0) || (dy < 0 && scrollAccum > 0)) {
                                                         scrollAccum = 0
                                                     }
                                                     scrollAccum += dy
-                                                    if (scrollAccum > 48) {
+                                                    val now = SystemClock.uptimeMillis()
+                                                    if (now - lastBarToggleMs < 300L) return@setOnScrollChangeListener
+                                                    if (scrollAccum > barHideScrollPx && readerBarsVisible) {
                                                         readerBarsVisible = false
                                                         scrollAccum = 0
-                                                    } else if (scrollAccum < -32) {
+                                                        lastBarToggleMs = now
+                                                    } else if (scrollAccum < -barShowScrollPx && !readerBarsVisible) {
                                                         readerBarsVisible = true
                                                         scrollAccum = 0
+                                                        lastBarToggleMs = now
                                                     }
                                                 }
 
+                                                val touchSlopSq = ViewConfiguration.get(ctx).scaledTouchSlop.let { it * it }
+                                                var tapDownX = 0f
+                                                var tapDownY = 0f
+                                                var tapDownTime = 0L
+                                                var lastTapUpTime = 0L
+                                                var isMultiTouch = false
+                                                var isDoubleTapCandidate = false
+                                                var pendingTapRunnable: Runnable? = null
+
+                                                setOnTouchListener { _, event ->
+                                                    when (event.actionMasked) {
+                                                        MotionEvent.ACTION_MOVE -> return@setOnTouchListener false
+                                                        MotionEvent.ACTION_DOWN -> {
+                                                            pendingTapRunnable?.let { removeCallbacks(it) }
+                                                            pendingTapRunnable = null
+                                                            isDoubleTapCandidate = (event.eventTime - lastTapUpTime) in 1L..280L
+                                                            tapDownX = event.x
+                                                            tapDownY = event.y
+                                                            tapDownTime = event.eventTime
+                                                            isMultiTouch = false
+                                                        }
+                                                        MotionEvent.ACTION_POINTER_DOWN -> isMultiTouch = true
+                                                        MotionEvent.ACTION_CANCEL -> {
+                                                            pendingTapRunnable?.let { removeCallbacks(it) }
+                                                            pendingTapRunnable = null
+                                                        }
+                                                        MotionEvent.ACTION_UP -> {
+                                                            lastTapUpTime = event.eventTime
+                                                            if (!isMultiTouch && !isDoubleTapCandidate && (event.eventTime - tapDownTime) in 1L..220L) {
+                                                                val dx = event.x - tapDownX
+                                                                val dy = event.y - tapDownY
+                                                                if ((dx * dx + dy * dy) <= touchSlopSq) {
+                                                                    val hitType = hitTestResult.type
+                                                                    val isInteractiveHit = hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                                                        hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                                                                        hitType == WebView.HitTestResult.EDIT_TEXT_TYPE ||
+                                                                        hitType == WebView.HitTestResult.EMAIL_TYPE ||
+                                                                        hitType == WebView.HitTestResult.PHONE_TYPE ||
+                                                                        hitType == WebView.HitTestResult.GEO_TYPE
+                                                                    if (!isInteractiveHit) {
+                                                                        val r = Runnable {
+                                                                            if (isAttachedToWindow) {
+                                                                                readerBarsVisible = !readerBarsVisible
+                                                                            }
+                                                                        }
+                                                                        pendingTapRunnable = r
+                                                                        postDelayed(r, 220L)
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    false
+                                                }
+
+                                                val targetWebView = this
                                                 val client = MangaWebViewClient(
                                                     context = ctx,
                                                     onPageStartedCallback = { startedUrl, back, fwd ->
@@ -584,6 +779,15 @@ fun ReaderScreen(
                                                     },
                                                     onPopupBlockedCallback = { blockedUrl ->
                                                         viewModel.reportBlockedPopup(blockedUrl)
+                                                    },
+                                                    onPageTitleCallback = { pageTitle ->
+                                                        viewModel.onWebPageTitleChanged(pageTitle)
+                                                    },
+                                                    onBlockedCountChangedCallback = { count ->
+                                                        viewModel.onBlockedCountChanged(count)
+                                                    },
+                                                    onMainFrameErrorCallback = { failingUrl, desc ->
+                                                        viewModel.onMainFrameWebError(failingUrl, desc)
                                                     }
                                                 ).apply {
                                                     updateAdBlockConfig(
@@ -591,6 +795,8 @@ fun ReaderScreen(
                                                         strictPopups = config.popupBlockStrict,
                                                         allowlistRaw = config.adBlockAllowlist
                                                     )
+                                                    attachDocumentStartGuard(targetWebView)
+                                                    updateBottomClearance(null, bottomDockClearanceCssPx)
                                                     updateSmartScrollConfig(
                                                         webView = null,
                                                         enabled = config.smartScrollEnabled,
@@ -612,6 +818,13 @@ fun ReaderScreen(
                                                         }
                                                     }
 
+                                                    override fun onReceivedTitle(view: WebView?, title: String?) {
+                                                        super.onReceivedTitle(view, title)
+                                                        if (!title.isNullOrBlank()) {
+                                                            viewModel.onWebPageTitleChanged(title)
+                                                        }
+                                                    }
+
                                                     override fun onCreateWindow(
                                                         view: WebView?,
                                                         isDialog: Boolean,
@@ -621,6 +834,7 @@ fun ReaderScreen(
                                                         val hit = view?.hitTestResult
                                                         val hitExtra = hit?.extra
                                                         if (!isUserGesture && (client.isSiteShieldActive() || client.popupBlockStrict)) {
+                                                            client.recordBlockedHit()
                                                             viewModel.reportBlockedPopup(hitExtra ?: "popup")
                                                             return false
                                                         }
@@ -633,6 +847,7 @@ fun ReaderScreen(
                                                             ) {
                                                                 view?.loadUrl(hitExtra)
                                                             } else {
+                                                                client.recordBlockedHit()
                                                                 viewModel.reportBlockedPopup(hitExtra ?: "popup")
                                                             }
                                                             return false
@@ -659,6 +874,7 @@ fun ReaderScreen(
 
                                                 setDownloadListener { dlUrl, _, _, _, _ ->
                                                     if (client.isSiteShieldActive() && client.popupBlockStrict) {
+                                                        client.recordBlockedHit()
                                                         viewModel.reportBlockedPopup(dlUrl)
                                                     }
                                                 }
@@ -680,36 +896,27 @@ fun ReaderScreen(
                                         }
                                     },
                                     update = {},
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            translationY = barsAnimState.value * topOverlayHeightPx
-                                        }
+                                    modifier = Modifier.fillMaxSize()
                                 )
+
+                                uiState.webLoadError?.let { loadErr ->
+                                    WebPageLoadErrorOverlay(
+                                        errorState = loadErr,
+                                        onRetry = { viewModel.retryLastWebPage() },
+                                        onGoHome = { viewModel.closeFailedWebPageToHome() },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
 
-                        // Seamless surface backing directly under the sliding top bar so transitions never flash canvas background
-                        if (topOverlayHeightPx > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .height(with(density) { topOverlayHeightPx.toDp() })
-                                    .graphicsLayer {
-                                        translationY = -(1f - barsAnimState.value) * topOverlayHeightPx
-                                    }
-                                    .background(MaterialTheme.colorScheme.surface)
-                            )
-                        }
-
-                        // Subtle reveal handle at top edge when reader bars auto-hide (helps on horizontal/nested scroll sites)
+                        // Subtle frosted reveal pill at top edge when reader bars auto-hide
                         if (!barsShown && !uiState.isTranslating) {
                             Surface(
                                 onClick = { readerBarsVisible = true },
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                                color = Color(0xCC141A24),
+                                border = BorderStroke(0.75.dp, Color(0x2EFFFFFF)),
                                 shadowElevation = 2.dp,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
@@ -718,7 +925,7 @@ fun ReaderScreen(
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
                                     contentDescription = "Show Controls",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = Color(0xFFE2E8F0),
                                     modifier = Modifier
                                         .padding(horizontal = 12.dp, vertical = 2.dp)
                                         .size(16.dp)
@@ -726,7 +933,7 @@ fun ReaderScreen(
                             }
                         }
 
-                        // Redesigned compact floating Chapter Action Dock (tucks cleanly downward when bottom bars slide away)
+                        // Collapsible, vertically draggable & edge-snapping Chapter Action Dock
                         val showFloatingTranslate = hasActiveContent &&
                             !uiState.isTranslating &&
                             !isBatchBusy &&
@@ -745,8 +952,12 @@ fun ReaderScreen(
                                 untranslatedIds.isNotEmpty() &&
                                 uiState.selectedWebImageIds.containsAll(untranslatedIds)
 
-                            ChapterReaderActionDock(
+                            DraggableReaderActionDockOverlay(
                                 isWebMode = uiState.standaloneOriginalBitmap == null,
+                                barsShown = barsShown,
+                                barsAnimFraction = barsAnimState.value,
+                                bottomOverlayHeightPx = bottomNavOnlyHeightPx + bottomToolsHeightPx,
+                                topOverlayHeightPx = topOverlayHeightPx,
                                 totalChapterPages = chapterImages.size,
                                 translatedPages = chapterImages.count { it.isTranslated },
                                 untranslatedCount = untranslatedCount,
@@ -769,12 +980,7 @@ fun ReaderScreen(
                                         }
                                     }
                                 },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                                    .graphicsLayer {
-                                        translationY = -((bottomNavOnlyHeightPx + bottomToolsHeightPx) * barsAnimState.value)
-                                    }
+                                onRevealBars = { readerBarsVisible = true }
                             )
                         }
 
@@ -842,6 +1048,12 @@ fun ReaderScreen(
                                 AdBlocker.parseAllowlist(config.adBlockAllowlist)
                             }
                             val isSiteShieldActive = config.adBlockEnabled && !AdBlocker.isHostAllowlisted(activeHost, allowlistSet)
+                            val isCurrentBookmarked = remember(uiState.currentUrl, uiState.bookmarks) {
+                                val normCur = uiState.currentUrl?.let { LibraryGrouper.normalizeWebChapterUrl(it) }.orEmpty()
+                                normCur.isNotBlank() && uiState.bookmarks.any {
+                                    LibraryGrouper.normalizeWebChapterUrl(it.url) == normCur
+                                }
+                            }
                             ReaderSlimOmnibar(
                                 value = uiState.addressBarInput,
                                 activeHost = activeHost,
@@ -856,11 +1068,17 @@ fun ReaderScreen(
                                 onRefresh = { viewModel.refreshActiveWebPage() },
                                 showShield = config.adBlockEnabled && activeHost.isNotBlank(),
                                 isShieldActive = isSiteShieldActive,
+                                blockedCountOnPage = uiState.blockedAdsCountOnPage,
                                 onToggleShield = {
                                     if (activeHost.isNotBlank()) {
                                         viewModel.toggleAdBlockForCurrentSite(activeHost)
                                     }
                                 },
+                                showBookmarkAction = !config.incognitoMode && uiState.currentUrl?.startsWith("http") == true,
+                                isBookmarked = isCurrentBookmarked,
+                                onToggleBookmark = { viewModel.toggleBookmarkCurrentPage() },
+                                isDesktopMode = uiState.isDesktopMode,
+                                onToggleDesktopMode = { viewModel.toggleDesktopMode() },
                                 modelSummary = activeModelSummary,
                                 isDarkTheme = isDarkActive,
                                 onToggleTheme = onQuickToggleTheme,
@@ -880,6 +1098,47 @@ fun ReaderScreen(
                                     onResume = { viewModel.resumeRecoverableBatch() },
                                     onDismiss = { viewModel.dismissRecoverableBatch() }
                                 )
+                            }
+                        }
+
+                        uiState.pendingDeepSeekFallback?.let { dsFallback ->
+                            if (!uiState.isTranslating) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Gemini safety filter blocked this page. Retry with DeepSeek?",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(
+                                                onClick = { viewModel.retryWithDeepSeekFallback() },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Text("Retry w/ DeepSeek", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.dismissDeepSeekFallback() },
+                                                modifier = Modifier.size(26.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -1006,9 +1265,15 @@ fun ReaderScreen(
                     }
 
                     if (hasTranslated && !uiState.isTranslating) {
+                        val canManualSaveCurrent = !config.incognitoMode &&
+                            !config.autoSaveToGallery &&
+                            uiState.lastTranslatedHistoryId == null
                         TranslatedPageToolbar(
                             showingOriginal = uiState.standaloneShowOriginal,
                             showReTranslate = uiState.standaloneOriginalBitmap != null,
+                            showSaveToLibrary = canManualSaveCurrent,
+                            isSavedToLibrary = uiState.lastTranslatedHistoryId != null,
+                            onSaveToLibrary = { viewModel.saveCurrentPageToLibrary() },
                             onToggleOriginal = {
                                 if (uiState.standaloneOriginalBitmap != null) {
                                     viewModel.toggleStandaloneOriginal()
@@ -1118,6 +1383,8 @@ fun ReaderScreen(
             },
             onOpenTranslated = { imageId -> viewModel.openTranslatedWebImageStandalone(imageId) },
             onRetryDomSync = { viewModel.requestRetryDomSync() },
+            canManualSaveToLibrary = !config.incognitoMode && !config.autoSaveToGallery,
+            onSaveImageToLibrary = { imageId -> viewModel.saveWebImageToLibrary(imageId) },
             onDismiss = { viewModel.closeWebGallery() }
         )
     }
@@ -1582,7 +1849,13 @@ private fun ReaderSlimOmnibar(
     onRefresh: () -> Unit,
     showShield: Boolean,
     isShieldActive: Boolean,
+    blockedCountOnPage: Int = 0,
     onToggleShield: () -> Unit,
+    showBookmarkAction: Boolean = false,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: () -> Unit = {},
+    isDesktopMode: Boolean = false,
+    onToggleDesktopMode: () -> Unit = {},
     modelSummary: String,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
@@ -1598,6 +1871,7 @@ private fun ReaderSlimOmnibar(
     var isEditing by remember { mutableStateOf(false) }
     var sawFocus by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showShieldMenu by remember { mutableStateOf(false) }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(value)) }
 
     LaunchedEffect(value, isEditing) {
@@ -1660,16 +1934,96 @@ private fun ReaderSlimOmnibar(
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         if (showShield && !isEditing) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = if (isShieldActive) "AdBlock active" else "AdBlock paused for site",
-                                tint = if (isShieldActive) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                },
-                                modifier = Modifier.size(14.dp)
-                            )
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showShieldMenu = true }
+                                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Shield,
+                                            contentDescription = if (isShieldActive) "AdBlock active" else "AdBlock paused for site",
+                                            tint = if (isShieldActive) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                            },
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        if (blockedCountOnPage > 0) {
+                                            Text(
+                                                text = "$blockedCountOnPage",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isShieldActive) {
+                                                    MaterialTheme.colorScheme.secondary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = showShieldMenu,
+                                    onDismissRequest = { showShieldMenu = false },
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.widthIn(min = 210.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = activeHost.ifBlank { "Site Protection" },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isShieldActive) {
+                                                "Shield ON · $blockedCountOnPage blocked on page"
+                                            } else {
+                                                "Shield paused for this site"
+                                            },
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isShieldActive) "Pause Shield for Site" else "Resume Shield for Site",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isShieldActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Shield,
+                                                contentDescription = null,
+                                                tint = if (isShieldActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showShieldMenu = false
+                                            onToggleShield()
+                                        }
+                                    )
+                                }
+                            }
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Language,
@@ -1686,7 +2040,7 @@ private fun ReaderSlimOmnibar(
                             if (isEditing) {
                                 if (textFieldValue.text.isEmpty()) {
                                     Text(
-                                        text = "Enter manga or webtoon URL…",
+                                        text = "Search or enter comic URL…",
                                         fontSize = 13.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -1792,6 +2146,19 @@ private fun ReaderSlimOmnibar(
                         )
                     }
                 } else {
+                    if (showBookmarkAction) {
+                        IconButton(
+                            onClick = onToggleBookmark,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark site",
+                                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onRefresh,
                         modifier = Modifier.size(38.dp)
@@ -1934,6 +2301,52 @@ private fun ReaderSlimOmnibar(
                                 onToggleTheme()
                             }
                         )
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isDesktopMode) "Desktop Site: On" else "Desktop Site: Off",
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isDesktopMode) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onToggleDesktopMode()
+                            }
+                        )
+
+                        if (showBookmarkAction) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isBookmarked) "Remove Bookmark" else "Bookmark Site",
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onToggleBookmark()
+                                }
+                            )
+                        }
 
                         DropdownMenuItem(
                             text = {
@@ -2086,7 +2499,11 @@ private fun MinimalHomeScreen(
     addressInput: String,
     activeDocTitle: String?,
     recentGroups: List<LibrarySeriesGroup>,
+    bookmarks: List<SavedBookmark> = emptyList(),
+    searchEngine: OmnibarSearchEngine = OmnibarSearchEngine.GOOGLE,
     onAddressChange: (String) -> Unit,
+    onOpenBookmark: (String) -> Unit = {},
+    onRemoveBookmark: (String) -> Unit = {},
     onPickImage: () -> Unit,
     onPasteImage: () -> Unit,
     onPickDocument: () -> Unit,
@@ -2146,7 +2563,11 @@ private fun MinimalHomeScreen(
                 ) {
                     if (addressInput.isEmpty()) {
                         Text(
-                            text = "Enter comic URL or paste link…",
+                            text = if (searchEngine == OmnibarSearchEngine.DUCKDUCKGO) {
+                                "Search DuckDuckGo or enter comic URL…"
+                            } else {
+                                "Search Google or enter comic URL…"
+                            },
                             fontSize = 13.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -2201,6 +2622,58 @@ private fun MinimalHomeScreen(
                             },
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+
+            if (bookmarks.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    bookmarks.take(10).forEach { bm ->
+                        Surface(
+                            onClick = { onOpenBookmark(bm.url) },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bookmark,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = bm.title,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp)
+                                )
+                                IconButton(
+                                    onClick = { onRemoveBookmark(bm.url) },
+                                    modifier = Modifier.size(16.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove bookmark",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2595,6 +3068,9 @@ private fun EdgeEmojiProgressIndicator(
 private fun TranslatedPageToolbar(
     showingOriginal: Boolean,
     showReTranslate: Boolean,
+    showSaveToLibrary: Boolean = false,
+    isSavedToLibrary: Boolean = false,
+    onSaveToLibrary: () -> Unit = {},
     onToggleOriginal: () -> Unit,
     onReTranslate: () -> Unit,
     onEdit: () -> Unit,
@@ -2631,6 +3107,28 @@ private fun TranslatedPageToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (showSaveToLibrary) {
+                    TextButton(
+                        onClick = onSaveToLibrary,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.BookmarkAdd,
+                            contentDescription = "Save to Library",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Save to Library", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (isSavedToLibrary) {
+                    Text(
+                        text = "In Library",
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
                 if (showReTranslate) {
                     IconButton(onClick = onReTranslate, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = "Re-translate Page", modifier = Modifier.size(18.dp))
@@ -2644,6 +3142,89 @@ private fun TranslatedPageToolbar(
                 }
                 IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Share, contentDescription = "Share PNG", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebPageLoadErrorOverlay(
+    errorState: WebLoadErrorState,
+    onRetry: () -> Unit,
+    onGoHome: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 2.dp,
+                modifier = Modifier.widthIn(max = 360.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = "Page could not load",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (errorState.failingUrl.isNotBlank()) {
+                        Text(
+                            text = errorState.failingUrl,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Text(
+                        text = errorState.description,
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onGoHome,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Go Home")
+                        }
+                        Button(
+                            onClick = onRetry,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
                 }
             }
         }
@@ -2759,6 +3340,25 @@ private fun QuickReaderControlsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Save Translated Pages", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (config.autoSaveToGallery) "Saves every translated page to Library automatically" else "Manual save mode: keep only pages you tap Save on",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = config.autoSaveToGallery,
+                    onCheckedChange = { onUpdateConfig(config.copy(autoSaveToGallery = it)) }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("RAM-Only Incognito Mode", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(
                         "Do not save new pages to Library",
@@ -2839,8 +3439,12 @@ private fun QuickReaderControlsSheet(
 }
 
 @Composable
-private fun ChapterReaderActionDock(
+private fun DraggableReaderActionDockOverlay(
     isWebMode: Boolean,
+    barsShown: Boolean,
+    barsAnimFraction: Float,
+    bottomOverlayHeightPx: Int,
+    topOverlayHeightPx: Int,
     totalChapterPages: Int,
     translatedPages: Int,
     untranslatedCount: Int,
@@ -2849,27 +3453,292 @@ private fun ChapterReaderActionDock(
     onOpenGallery: () -> Unit,
     onToggleAll: () -> Unit,
     onTranslate: () -> Unit,
+    onRevealBars: () -> Unit
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    var userCollapsedManually by remember { mutableStateOf(false) }
+    LaunchedEffect(barsShown) {
+        if (!barsShown) {
+            userCollapsedManually = false
+        }
+    }
+
+    val isExpanded = barsShown && !userCollapsedManually
+    val expandFraction by animateFloatAsState(
+        targetValue = if (isExpanded) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.88f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "dock_collapse_morph"
+    )
+    var snapToRightEdge by rememberSaveable { mutableStateOf(true) }
+    var customOffsetYPx by rememberSaveable { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val viewportW = constraints.maxWidth.toFloat()
+        val viewportH = constraints.maxHeight.toFloat()
+
+        var expandedDockHeightPx by remember { mutableIntStateOf(0) }
+        var handleWidthPx by remember { mutableIntStateOf(0) }
+        var handleHeightPx by remember { mutableIntStateOf(0) }
+
+        val activeControlHeightPx = if (isExpanded) {
+            expandedDockHeightPx.takeIf { it > 0 } ?: with(density) { 44.dp.toPx().roundToInt() }
+        } else {
+            handleHeightPx.takeIf { it > 0 } ?: with(density) { 42.dp.toPx().roundToInt() }
+        }
+
+        val defaultBottomMarginPx = with(density) { 10.dp.toPx() }
+        val bottomClearancePx = (bottomOverlayHeightPx * barsAnimFraction) + defaultBottomMarginPx
+        val topSafeMarginPx = (topOverlayHeightPx * barsAnimFraction) + with(density) { 10.dp.toPx() }
+        val maxUpwardTravelPx = -(viewportH - topSafeMarginPx - bottomClearancePx - activeControlHeightPx).coerceAtLeast(0f)
+        val clampedCustomY = customOffsetYPx.coerceIn(maxUpwardTravelPx, 0f)
+        val effectiveYOffsetPx = (clampedCustomY - bottomClearancePx).roundToInt()
+
+        val handleWidthResolved = if (handleWidthPx > 0) handleWidthPx.toFloat() else with(density) { 44.dp.toPx() }
+        val maxHandleX = (viewportW - handleWidthResolved).coerceAtLeast(0f)
+        val restingHandleX = if (snapToRightEdge) maxHandleX else 0f
+        val animatedHandleX = remember { Animatable(restingHandleX) }
+        var isDraggingHandle by remember { mutableStateOf(false) }
+
+        LaunchedEffect(restingHandleX, isDraggingHandle) {
+            if (!isDraggingHandle) {
+                animatedHandleX.snapTo(restingHandleX)
+            }
+        }
+
+        if (expandFraction > 0.02f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp)
+                    .offset { IntOffset(0, effectiveYOffsetPx) }
+                    .onGloballyPositioned { expandedDockHeightPx = it.size.height }
+                    .graphicsLayer {
+                        alpha = expandFraction
+                        val s = 0.92f + (0.08f * expandFraction)
+                        scaleX = s
+                        scaleY = s
+                    }
+            ) {
+                ChapterReaderActionDock(
+                    isWebMode = isWebMode,
+                    totalChapterPages = totalChapterPages,
+                    translatedPages = translatedPages,
+                    untranslatedCount = untranslatedCount,
+                    selectedCount = selectedCount,
+                    isAllSelected = isAllSelected,
+                    enabled = isExpanded,
+                    onOpenGallery = onOpenGallery,
+                    onToggleAll = onToggleAll,
+                    onTranslate = onTranslate,
+                    onCollapse = { userCollapsedManually = true },
+                    onVerticalDrag = { deltaY ->
+                        customOffsetYPx = (customOffsetYPx + deltaY).coerceIn(maxUpwardTravelPx, 0f)
+                    }
+                )
+            }
+        }
+
+        val currentViewportW by rememberUpdatedState(viewportW)
+        val currentMaxHandleX by rememberUpdatedState(maxHandleX)
+        val currentRestingHandleX by rememberUpdatedState(restingHandleX)
+        val currentMaxUpwardTravelPx by rememberUpdatedState(maxUpwardTravelPx)
+        val currentHandleWidthResolved by rememberUpdatedState(handleWidthResolved)
+        val currentIsExpanded by rememberUpdatedState(isExpanded)
+
+        if (expandFraction < 0.98f) {
+            val tabFraction = (1f - expandFraction).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset { IntOffset(animatedHandleX.value.roundToInt(), effectiveYOffsetPx) }
+                    .onGloballyPositioned {
+                        handleWidthPx = it.size.width
+                        handleHeightPx = it.size.height
+                    }
+                    .graphicsLayer {
+                        val edgeSlidePx = handleWidthResolved * (1f - tabFraction)
+                        translationX = if (snapToRightEdge) edgeSlidePx else -edgeSlidePx
+                        alpha = tabFraction
+                    }
+                    .then(
+                        if (!isExpanded) {
+                            Modifier.pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        if (!currentIsExpanded) isDraggingHandle = true
+                                    },
+                                    onDragEnd = {
+                                        isDraggingHandle = false
+                                        val center = animatedHandleX.value + (currentHandleWidthResolved / 2f)
+                                        val targetRight = center >= (currentViewportW / 2f)
+                                        snapToRightEdge = targetRight
+                                        val targetX = if (targetRight) currentMaxHandleX else 0f
+                                        scope.launch {
+                                            animatedHandleX.animateTo(
+                                                targetValue = targetX,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium
+                                                )
+                                            )
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        isDraggingHandle = false
+                                        scope.launch { animatedHandleX.snapTo(currentRestingHandleX) }
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val nextX = (animatedHandleX.value + dragAmount.x).coerceIn(0f, currentMaxHandleX)
+                                        scope.launch { animatedHandleX.snapTo(nextX) }
+                                        customOffsetYPx = (customOffsetYPx + dragAmount.y).coerceIn(currentMaxUpwardTravelPx, 0f)
+                                    }
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                CollapsedReaderEdgeHandle(
+                    snappedRight = snapToRightEdge,
+                    selectedCount = selectedCount,
+                    enabled = !isExpanded,
+                    onClick = {
+                        userCollapsedManually = false
+                        onRevealBars()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsedReaderEdgeHandle(
+    snappedRight: Boolean,
+    selectedCount: Int,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = if (snappedRight) {
+        RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+    } else {
+        RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = Color(0xD9141A24),
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.75.dp, Color(0x33FFFFFF)),
+        modifier = Modifier.height(42.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(
+                start = if (snappedRight) 10.dp else 8.dp,
+                end = if (snappedRight) 8.dp else 10.dp
+            )
+        ) {
+            if (snappedRight) {
+                Icon(
+                    imageVector = Icons.Default.ChevronLeft,
+                    contentDescription = "Expand translation controls",
+                    tint = Color(0xFFCBD5E1),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Box(contentAlignment = Alignment.TopEnd) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Open translation bar",
+                    tint = Color(0xFF60A5FA),
+                    modifier = Modifier.size(17.dp)
+                )
+                if (selectedCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF34D399))
+                    )
+                }
+            }
+            if (!snappedRight) {
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "Expand translation controls",
+                    tint = Color(0xFFCBD5E1),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterReaderActionDock(
+    isWebMode: Boolean,
+    totalChapterPages: Int,
+    translatedPages: Int,
+    untranslatedCount: Int,
+    selectedCount: Int,
+    isAllSelected: Boolean,
+    enabled: Boolean,
+    onOpenGallery: () -> Unit,
+    onToggleAll: () -> Unit,
+    onTranslate: () -> Unit,
+    onCollapse: () -> Unit,
+    onVerticalDrag: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val currentOnVerticalDrag by rememberUpdatedState(onVerticalDrag)
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-        tonalElevation = 4.dp,
+        color = Color(0xEA141A24),
         shadowElevation = 6.dp,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        modifier = modifier
+        border = BorderStroke(0.75.dp, Color(0x2EFFFFFF)),
+        modifier = modifier.then(
+            if (enabled) {
+                Modifier.pointerInput(Unit) {
+                    detectVerticalDragGestures { change, dragAmount ->
+                        change.consume()
+                        currentOnVerticalDrag(dragAmount)
+                    }
+                }
+            } else {
+                Modifier
+            }
+        )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
         ) {
+            Icon(
+                imageVector = Icons.Default.DragIndicator,
+                contentDescription = "Drag bar vertically",
+                tint = Color(0x99CBD5E1),
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .size(15.dp)
+            )
             if (isWebMode && totalChapterPages > 0) {
                 Surface(
                     onClick = onOpenGallery,
-                    shape = RoundedCornerShape(17.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.height(34.dp)
+                    enabled = enabled,
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0x1EFFFFFF),
+                    modifier = Modifier.height(32.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2879,14 +3748,14 @@ private fun ChapterReaderActionDock(
                         Icon(
                             imageVector = Icons.Default.PhotoLibrary,
                             contentDescription = "Chapter Images",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = Color(0xFFCBD5E1),
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = if (selectedCount > 0 && !isAllSelected) "Selected" else "Images",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = Color(0xFFF1F5F9),
                             maxLines = 1
                         )
                         val countBadgeText = when {
@@ -2895,14 +3764,14 @@ private fun ChapterReaderActionDock(
                             else -> "$totalChapterPages"
                         }
                         Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x333B82F6)
                         ) {
                             Text(
                                 text = countBadgeText,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = Color(0xFFBFDBFE),
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
@@ -2913,16 +3782,13 @@ private fun ChapterReaderActionDock(
                 if (untranslatedCount > 1) {
                     Surface(
                         onClick = onToggleAll,
-                        shape = RoundedCornerShape(17.dp),
-                        color = if (isAllSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                        },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isAllSelected) Color(0x383B82F6) else Color(0x1AFFFFFF),
                         border = if (isAllSelected) {
-                            BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                            BorderStroke(0.8.dp, Color(0x8060A5FA))
                         } else null,
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier.height(32.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2932,22 +3798,14 @@ private fun ChapterReaderActionDock(
                             Icon(
                                 imageVector = Icons.Default.DoneAll,
                                 contentDescription = "Select all chapter pages",
-                                tint = if (isAllSelected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                tint = if (isAllSelected) Color(0xFF93C5FD) else Color(0xFFCBD5E1),
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = "All",
                                 fontSize = 12.sp,
                                 fontWeight = if (isAllSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isAllSelected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
+                                color = if (isAllSelected) Color(0xFFEFF6FF) else Color(0xFFF1F5F9),
                                 maxLines = 1
                             )
                         }
@@ -2957,23 +3815,22 @@ private fun ChapterReaderActionDock(
 
             Surface(
                 onClick = onTranslate,
-                shape = RoundedCornerShape(17.dp),
-                color = Color.Transparent,
-                modifier = Modifier
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(brush = AnnaTheme.colors.heroTranslateGradient)
+                enabled = enabled,
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xCC1E3A5F),
+                border = BorderStroke(0.8.dp, Color(0x7360A5FA)),
+                modifier = Modifier.height(32.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp)
+                    modifier = Modifier.padding(horizontal = 11.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
+                        tint = Color(0xFF93C5FD),
+                        modifier = Modifier.size(13.5.dp)
                     )
                     val translateLabel = when {
                         !isWebMode -> "Translate"
@@ -2982,10 +3839,27 @@ private fun ChapterReaderActionDock(
                     }
                     Text(
                         text = translateLabel,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = Color(0xFFEFF6FF),
                         maxLines = 1
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onCollapse,
+                enabled = enabled,
+                shape = CircleShape,
+                color = Color(0x1EFFFFFF),
+                modifier = Modifier.size(28.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Hide bar to edge",
+                        tint = Color(0xFFCBD5E1),
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

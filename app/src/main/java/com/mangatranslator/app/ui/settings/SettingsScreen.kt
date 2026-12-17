@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -35,6 +36,7 @@ import com.mangatranslator.app.domain.engine.ProviderRegistry
 import com.mangatranslator.app.domain.model.ApiProvider
 import com.mangatranslator.app.domain.model.AppThemeMode
 import com.mangatranslator.app.domain.model.ComicFontStyle
+import com.mangatranslator.app.domain.model.OmnibarSearchEngine
 import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ProgressEdge
 import com.mangatranslator.app.domain.model.ReadingDirectionMode
@@ -44,6 +46,7 @@ import com.mangatranslator.app.domain.model.SourceLanguage
 import com.mangatranslator.app.domain.model.ThinkingDepth
 import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.domain.model.TranslationQualityMode
+import com.mangatranslator.app.domain.model.TranslationTone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -65,7 +68,10 @@ fun SettingsScreen(
     var sourceLanguage by remember { mutableStateOf(config.sourceLanguage) }
     var readingDirection by remember { mutableStateOf(config.readingDirectionMode) }
     var selectedProvider by remember { mutableStateOf(config.provider) }
-    var apiKey by remember { mutableStateOf(config.apiKey) }
+    var apiKeysMap by remember {
+        mutableStateOf(ApiProvider.entries.associateWith { p -> config.keyFor(p) })
+    }
+    var apiKey by remember { mutableStateOf(apiKeysMap[selectedProvider].orEmpty()) }
     var modelName by remember { mutableStateOf(config.modelName) }
     var isKeyVisible by remember { mutableStateOf(false) }
 
@@ -77,10 +83,9 @@ fun SettingsScreen(
     var multimodalFallback by remember { mutableStateOf(config.multimodalFallbackWhenEmpty) }
     var enableCache by remember { mutableStateOf(config.enableTranslationCache) }
 
-    var isMatureUncensored by remember { mutableStateOf(config.isMatureUncensored) }
+    var selectedTone by remember { mutableStateOf(config.effectiveTone()) }
     var preserveHonorifics by remember { mutableStateOf(config.preserveHonorifics) }
     var sfxMode by remember { mutableStateOf(config.sfxTranslationMode) }
-    var genreTone by remember { mutableStateOf(config.genreTone) }
     var storyContextHint by remember { mutableStateOf(config.storyContextHint) }
     var glossaryEntries by remember { mutableStateOf(config.glossaryEntries) }
     var targetLanguage by remember { mutableStateOf(config.targetLanguage) }
@@ -106,6 +111,8 @@ fun SettingsScreen(
     var smartScrollEnabled by remember { mutableStateOf(config.smartScrollEnabled) }
     var smartScrollMode by remember { mutableStateOf(config.smartScrollMode) }
     var appThemeMode by remember { mutableStateOf(config.appThemeMode) }
+    var autoSaveToGallery by remember { mutableStateOf(config.autoSaveToGallery) }
+    var omnibarSearchEngine by remember { mutableStateOf(config.omnibarSearchEngine) }
     var lastSyncedConfig by remember { mutableStateOf(config) }
 
     LaunchedEffect(config) {
@@ -114,7 +121,9 @@ fun SettingsScreen(
             sourceLanguage = config.sourceLanguage
             readingDirection = config.readingDirectionMode
             selectedProvider = config.provider
-            apiKey = config.apiKey
+            val syncedMap = ApiProvider.entries.associateWith { p -> config.keyFor(p) }
+            apiKeysMap = syncedMap
+            apiKey = syncedMap[config.provider].orEmpty()
             modelName = config.modelName
             qualityMode = config.qualityMode
             thinkingDepth = config.thinkingDepth
@@ -122,10 +131,9 @@ fun SettingsScreen(
             confThreshold = config.detectionConfidenceThreshold
             multimodalFallback = config.multimodalFallbackWhenEmpty
             enableCache = config.enableTranslationCache
-            isMatureUncensored = config.isMatureUncensored
+            selectedTone = config.effectiveTone()
             preserveHonorifics = config.preserveHonorifics
             sfxMode = config.sfxTranslationMode
-            genreTone = config.genreTone
             storyContextHint = config.storyContextHint
             glossaryEntries = config.glossaryEntries
             targetLanguage = config.targetLanguage
@@ -146,17 +154,18 @@ fun SettingsScreen(
             smartScrollEnabled = config.smartScrollEnabled
             smartScrollMode = config.smartScrollMode
             appThemeMode = config.appThemeMode
+            autoSaveToGallery = config.autoSaveToGallery
+            omnibarSearchEngine = config.omnibarSearchEngine
             lastSyncedConfig = config
         }
     }
 
-    // Collapsible accordion state (keeps first load lightweight & uncluttered)
+    // Everyday cards + collapsed Advanced / Developer Options at the bottom
     var expandProviderSection by remember { mutableStateOf(true) }
-    var expandAdBlockSection by remember { mutableStateOf(false) }
     var expandStyleSection by remember { mutableStateOf(false) }
-    var expandSourceSection by remember { mutableStateOf(false) }
-    var expandInterfaceSection by remember { mutableStateOf(false) }
-    var expandPrivacySection by remember { mutableStateOf(false) }
+    var expandReaderSection by remember { mutableStateOf(false) }
+    var expandPrivacyAdSection by remember { mutableStateOf(false) }
+    var expandAdvancedSection by remember { mutableStateOf(false) }
 
     var apiTestResult by remember { mutableStateOf<NetworkResult<String>?>(null) }
     var isTestingApi by remember { mutableStateOf(false) }
@@ -176,45 +185,52 @@ fun SettingsScreen(
         qualityMode
     }
 
-    fun buildCurrentConfig() = config.copy(
-        processingMode = processingMode,
-        sourceLanguage = sourceLanguage,
-        readingDirectionMode = readingDirection,
-        targetLanguage = targetLanguage,
-        hindiStyle = hindiStyle,
-        provider = selectedProvider,
-        apiKey = apiKey,
-        modelName = modelName.trim().ifBlank { selectedProvider.defaultModel() },
-        qualityMode = effectiveQualityMode,
-        thinkingDepth = thinkingDepth,
-        enableOnnxHardwareAccel = enableOnnxAccel,
-        detectionConfidenceThreshold = confThreshold,
-        multimodalFallbackWhenEmpty = multimodalFallback,
-        enableTranslationCache = enableCache,
-        isMatureUncensored = isMatureUncensored,
-        preserveHonorifics = preserveHonorifics,
-        translateSfx = sfxMode != SfxTranslationMode.OFF,
-        sfxTranslationMode = sfxMode,
-        genreTone = genreTone,
-        storyContextHint = storyContextHint,
-        glossaryEntries = glossaryEntries.trim(),
-        selfHostedServerUrl = serverUrl.trim(),
-        selfHostedDetector = selfDetector,
-        selfHostedTranslator = selfTranslator,
-        selfHostedRenderMode = selfRenderMode,
-        emojiProgressEnabled = emojiProgressEnabled,
-        emojiProgressSide = emojiProgressSide,
-        advancedDiagnosticsEnabled = advancedDiagnosticsEnabled,
-        adBlockEnabled = adBlockEnabled,
-        popupBlockStrict = popupBlockStrict,
-        adBlockAllowlist = adBlockAllowlist.trim(),
-        comicFontStyle = comicFontStyle,
-        allCapsEnglish = allCapsEnglish,
-        incognitoMode = incognitoMode,
-        smartScrollEnabled = smartScrollEnabled,
-        smartScrollMode = smartScrollMode,
-        appThemeMode = appThemeMode
-    )
+    fun buildCurrentConfig(): TranslationConfig {
+        val cleanKey = apiKey.trim()
+        val updatedKeys = apiKeysMap + (selectedProvider to cleanKey)
+        return config.copy(
+            processingMode = processingMode,
+            sourceLanguage = sourceLanguage,
+            readingDirectionMode = readingDirection,
+            targetLanguage = targetLanguage,
+            hindiStyle = hindiStyle,
+            provider = selectedProvider,
+            apiKey = cleanKey,
+            apiKeys = updatedKeys,
+            modelName = modelName.trim().ifBlank { selectedProvider.defaultModel() },
+            qualityMode = effectiveQualityMode,
+            thinkingDepth = thinkingDepth,
+            enableOnnxHardwareAccel = enableOnnxAccel,
+            detectionConfidenceThreshold = confThreshold,
+            multimodalFallbackWhenEmpty = multimodalFallback,
+            enableTranslationCache = enableCache,
+            isMatureUncensored = selectedTone.isUncensored,
+            preserveHonorifics = preserveHonorifics,
+            translateSfx = sfxMode != SfxTranslationMode.OFF,
+            sfxTranslationMode = sfxMode,
+            genreTone = selectedTone.label,
+            storyContextHint = storyContextHint,
+            glossaryEntries = glossaryEntries.trim(),
+            selfHostedServerUrl = serverUrl.trim(),
+            selfHostedDetector = selfDetector,
+            selfHostedTranslator = selfTranslator,
+            selfHostedRenderMode = selfRenderMode,
+            emojiProgressEnabled = emojiProgressEnabled,
+            emojiProgressSide = emojiProgressSide,
+            advancedDiagnosticsEnabled = advancedDiagnosticsEnabled,
+            adBlockEnabled = adBlockEnabled,
+            popupBlockStrict = popupBlockStrict,
+            adBlockAllowlist = adBlockAllowlist.trim(),
+            comicFontStyle = comicFontStyle,
+            allCapsEnglish = allCapsEnglish,
+            incognitoMode = incognitoMode,
+            smartScrollEnabled = smartScrollEnabled,
+            smartScrollMode = smartScrollMode,
+            appThemeMode = appThemeMode,
+            autoSaveToGallery = autoSaveToGallery,
+            omnibarSearchEngine = omnibarSearchEngine
+        )
+    }
 
     fun triggerAutoSave() {
         val candidate = buildCurrentConfig()
@@ -232,7 +248,6 @@ fun SettingsScreen(
         }
     }
 
-    // Debounced auto-save for text inputs so typing never lags and changes never get lost
     LaunchedEffect(apiKey, modelName, serverUrl, adBlockAllowlist, storyContextHint, glossaryEntries) {
         delay(450)
         val candidate = buildCurrentConfig()
@@ -285,15 +300,16 @@ fun SettingsScreen(
             }
         }
 
-        // 1. Primary AI Provider, Mode & Target Language (Expanded by default)
+        // 1. Everyday AI Translation Provider, Independent Keys & Language
         item(key = "provider_mode") {
             val modeSummary = if (processingMode == ProcessingMode.MOBILE_HYBRID) {
-                "${selectedProvider.displayName} · $modelName · $targetLanguage"
+                val configuredCount = apiKeysMap.values.count { it.isNotBlank() }
+                "${selectedProvider.displayName} · $targetLanguage ($configuredCount keys saved)"
             } else {
-                "PC GPU ($selfDetector) · $targetLanguage"
+                "Self-Hosted PC GPU · $targetLanguage"
             }
             CollapsibleSettingsCard(
-                title = "AI Engine, Language & Backend",
+                title = "AI Translation & API Keys",
                 summary = modeSummary,
                 expanded = expandProviderSection,
                 onToggle = { expandProviderSection = !expandProviderSection }
@@ -331,62 +347,33 @@ fun SettingsScreen(
                             label = { Text("Colloquial / Slang", fontSize = 11.sp) }
                         )
                     }
-                    Text(
-                        text = if (hindiStyle == "colloquial") {
-                            "Conversational Hindi preserving slang, insults, profanity, and natural Hinglish where fitting."
-                        } else {
-                            "Grammatically natural everyday Hindi in Devanagari without overly difficult Sanskritized terms."
-                        },
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text("Processing Architecture", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                ProcessingMode.entries.forEach { mode ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                processingMode = mode
-                                triggerAutoSave()
-                            },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = processingMode == mode,
-                            onClick = {
-                                processingMode = mode
-                                triggerAutoSave()
-                            }
-                        )
-                        Column(modifier = Modifier.padding(start = 6.dp)) {
-                            Text(mode.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text(mode.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
                 }
 
                 if (processingMode == ProcessingMode.MOBILE_HYBRID) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Text("AI Translation Provider & Model", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("AI Provider (Separate Key Per Provider)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         ApiProvider.entries.forEach { provider ->
+                            val hasSavedKey = apiKeysMap[provider].orEmpty().isNotBlank()
                             FilterChip(
                                 selected = selectedProvider == provider,
                                 onClick = {
+                                    val updatedKeys = apiKeysMap + (selectedProvider to apiKey.trim())
+                                    apiKeysMap = updatedKeys
                                     selectedProvider = provider
+                                    apiKey = updatedKeys[provider].orEmpty()
                                     modelName = provider.defaultModel()
                                     apiTestResult = null
                                     triggerAutoSave()
                                 },
                                 label = {
+                                    val star = if (provider.hasFreeTier) " ★" else ""
+                                    val savedTag = if (hasSavedKey) " · Saved" else ""
                                     Text(
-                                        text = if (provider.hasFreeTier) "${provider.displayName} ★" else provider.displayName,
+                                        text = "${provider.displayName}$star$savedTag",
                                         fontSize = 11.sp
                                     )
                                 }
@@ -399,6 +386,14 @@ fun SettingsScreen(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (selectedProvider == ApiProvider.DEEPL) {
+                        Text(
+                            text = "Note: DeepL works well for standard dialogue, while DeepSeek handles explicit slang more naturally.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
 
                     val providerModels = remember(selectedProvider) {
                         ProviderRegistry.modelsFor(selectedProvider)
@@ -422,15 +417,6 @@ fun SettingsScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = modelName,
-                        onValueChange = { modelName = it },
-                        label = { Text("Active Model ID") },
-                        supportingText = { Text(selectedModelSpec.note, fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
                     OutlinedButton(
                         onClick = {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.portalUrl)))
@@ -439,13 +425,18 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Get ${selectedProvider.displayName} API Key")
+                        Text(selectedProvider.getKeyButtonLabel)
                     }
 
                     OutlinedTextField(
                         value = apiKey,
-                        onValueChange = { apiKey = it.trim(); apiTestResult = null },
-                        label = { Text("${selectedProvider.displayName} API Key") },
+                        onValueChange = { raw ->
+                            val clean = raw.trim()
+                            apiKey = clean
+                            apiKeysMap = apiKeysMap + (selectedProvider to clean)
+                            apiTestResult = null
+                        },
+                        label = { Text(selectedProvider.keyFieldLabel) },
                         placeholder = { Text("Paste key (stored encrypted in Android Keystore)") },
                         singleLine = true,
                         visualTransformation = if (isKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -480,8 +471,363 @@ fun SettingsScreen(
                         }
                     }
                     StatusBanner(apiTestResult)
+                } else {
+                    Text(
+                        text = "Self-Hosted PC GPU backend is active. Adjust server URL & detector inside Advanced / Developer Options below.",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = { expandAdvancedSection = true }) {
+                        Text("Open PC GPU Settings", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        // 2. Translation Tone (with Live 1-Line Preview), Comic Font, SFX, Honorifics
+        item(key = "style_glossary") {
+            CollapsibleSettingsCard(
+                title = "Translation Tone, Font & SFX",
+                summary = "${selectedTone.label} · ${comicFontStyle.label} · SFX: ${sfxMode.label}",
+                expanded = expandStyleSection,
+                onToggle = { expandStyleSection = !expandStyleSection }
+            ) {
+                Text("Translation Tone", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TranslationTone.entries.forEach { tone ->
+                        FilterChip(
+                            selected = selectedTone == tone,
+                            onClick = {
+                                selectedTone = tone
+                                triggerAutoSave()
+                            },
+                            label = { Text(tone.label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Preview: ${selectedTone.examplePreview}",
+                        fontSize = 11.5.sp,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text("Comic Font & Lettering", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ComicFontStyle.entries.forEach { fontOpt ->
+                        FilterChip(
+                            selected = comicFontStyle == fontOpt,
+                            onClick = {
+                                comicFontStyle = fontOpt
+                                triggerAutoSave()
+                            },
+                            label = { Text(fontOpt.label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                SwitchRow(
+                    title = "All-Caps English Lettering",
+                    subtitle = "Classic uppercase comic dialogue for English (Hindi & CJK always keep natural casing)",
+                    checked = allCapsEnglish,
+                    onCheckedChange = {
+                        allCapsEnglish = it
+                        triggerAutoSave()
+                    }
+                )
+                SwitchRow(
+                    title = "Preserve Honorifics",
+                    subtitle = "Keep -san, -kun, senpai, oppa, hyung",
+                    checked = preserveHonorifics,
+                    onCheckedChange = {
+                        preserveHonorifics = it
+                        triggerAutoSave()
+                    }
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text("Sound Effect (SFX) Translation", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SfxTranslationMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = sfxMode == mode,
+                            onClick = {
+                                sfxMode = mode
+                                triggerAutoSave()
+                            },
+                            label = { Text(mode.label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Text(sfxMode.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                OutlinedTextField(
+                    value = storyContextHint,
+                    onValueChange = { storyContextHint = it },
+                    label = { Text("Story Context (Optional)") },
+                    placeholder = { Text("e.g. Dark fantasy; MC is a stoic hunter") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Manual & Locked Glossary", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = glossarySrcDraft,
+                        onValueChange = { glossarySrcDraft = it },
+                        label = { Text("Source", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = glossaryEnDraft,
+                        onValueChange = { glossaryEnDraft = it },
+                        label = { Text("Preferred", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalIconButton(
+                        onClick = {
+                            val src = glossarySrcDraft.trim()
+                            val en = glossaryEnDraft.trim()
+                            if (src.isNotBlank() && en.isNotBlank()) {
+                                val line = "$src = $en"
+                                glossaryEntries = if (glossaryEntries.isBlank()) line else "$glossaryEntries\n$line"
+                                glossarySrcDraft = ""
+                                glossaryEnDraft = ""
+                                triggerAutoSave()
+                            }
+                        },
+                        enabled = glossarySrcDraft.isNotBlank() && glossaryEnDraft.isNotBlank()
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Add Glossary Entry")
+                    }
+                }
+                OutlinedTextField(
+                    value = glossaryEntries,
+                    onValueChange = { glossaryEntries = it },
+                    label = { Text("Glossary Terms (one per line: Source = Translation)") },
+                    placeholder = { Text("e.g. ジンウ = Jin-Woo") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // 3. Reader, Gallery Auto-Save, Theme & Browser Search
+        item(key = "reader_gallery") {
+            val readerSummary = buildString {
+                append("${appThemeMode.label} Theme")
+                append(" · ")
+                append(if (autoSaveToGallery) "Gallery Auto-Save ON" else "Manual Save Only")
+                append(" · ")
+                append(omnibarSearchEngine.label)
+            }
+            CollapsibleSettingsCard(
+                title = "Reader, Gallery & Browser",
+                summary = readerSummary,
+                expanded = expandReaderSection,
+                onToggle = { expandReaderSection = !expandReaderSection }
+            ) {
+                Text("App Theme", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = appThemeMode == mode,
+                            onClick = {
+                                appThemeMode = mode
+                                triggerAutoSave()
+                            },
+                            label = { Text(mode.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+                Text(
+                    text = "System follows Android Dark Mode; Dark uses pure OLED black (#000000) behind comic pages.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                SwitchRow(
+                    title = "Auto-Save Translated Pages to Gallery",
+                    subtitle = if (autoSaveToGallery) {
+                        "Every translated page is saved to Library automatically"
+                    } else {
+                        "Pages stay in session memory only; use Save to Library when you want to keep one"
+                    },
+                    checked = autoSaveToGallery,
+                    onCheckedChange = {
+                        autoSaveToGallery = it
+                        triggerAutoSave()
+                    }
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                SwitchRow(
+                    title = "Smart Comic Scrolling (WebView)",
+                    subtitle = "Vertical webtoon stream or horizontal manga swipe; OFF preserves original site layout",
+                    checked = smartScrollEnabled,
+                    onCheckedChange = {
+                        smartScrollEnabled = it
+                        triggerAutoSave()
+                    }
+                )
+                if (smartScrollEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        SmartScrollMode.entries.forEach { sMode ->
+                            FilterChip(
+                                selected = smartScrollMode == sMode,
+                                onClick = {
+                                    smartScrollMode = sMode
+                                    triggerAutoSave()
+                                },
+                                label = { Text(sMode.label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Text(smartScrollMode.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text("Address Bar Search Engine", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OmnibarSearchEngine.entries.forEach { engineOpt ->
+                        FilterChip(
+                            selected = omnibarSearchEngine == engineOpt,
+                            onClick = {
+                                omnibarSearchEngine = engineOpt
+                                triggerAutoSave()
+                            },
+                            label = { Text(engineOpt.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. AdBlocker & Incognito Privacy
+        item(key = "adblock_privacy") {
+            val shieldSummary = buildString {
+                append(if (adBlockEnabled) "AdBlock ON" else "AdBlock OFF")
+                if (adBlockEnabled && popupBlockStrict) append(" · Strict Popups")
+                if (incognitoMode) append(" · Incognito Active")
+            }
+            CollapsibleSettingsCard(
+                title = "AdBlocker & Privacy",
+                summary = shieldSummary,
+                expanded = expandPrivacyAdSection,
+                onToggle = { expandPrivacyAdSection = !expandPrivacyAdSection }
+            ) {
+                SwitchRow(
+                    title = "Ad & Popup Blocking",
+                    subtitle = "Block common ads, trackers, and overlays inside the built-in browser while preserving comic images",
+                    checked = adBlockEnabled,
+                    onCheckedChange = {
+                        adBlockEnabled = it
+                        triggerAutoSave()
+                    }
+                )
+                if (adBlockEnabled) {
+                    SwitchRow(
+                        title = "Strict Popup Protection",
+                        subtitle = "Block unsolicited popups, new tabs, notification prompts, and external redirects",
+                        checked = popupBlockStrict,
+                        onCheckedChange = {
+                            popupBlockStrict = it
+                            triggerAutoSave()
+                        }
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                SwitchRow(
+                    title = "RAM-Only Incognito Mode",
+                    subtitle = "Keep browsing and translations strictly in memory without saving new history, bookmarks, or disk cache.",
+                    checked = incognitoMode,
+                    onCheckedChange = {
+                        incognitoMode = it
+                        triggerAutoSave()
+                    }
+                )
+            }
+        }
+
+        // 5. Collapsed Advanced / Developer Options
+        item(key = "advanced_dev") {
+            val advSummary = buildString {
+                append(if (processingMode == ProcessingMode.MOBILE_HYBRID) modelName else "Self-Hosted")
+                append(" · ${effectiveQualityMode.label}")
+                append(" · Thr ${"%.2f".format(confThreshold)}")
+            }
+            CollapsibleSettingsCard(
+                title = "Advanced / Developer Options",
+                summary = advSummary,
+                expanded = expandAdvancedSection,
+                onToggle = { expandAdvancedSection = !expandAdvancedSection }
+            ) {
+                Text("Processing Architecture", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                ProcessingMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                processingMode = mode
+                                triggerAutoSave()
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = processingMode == mode,
+                            onClick = {
+                                processingMode = mode
+                                triggerAutoSave()
+                            }
+                        )
+                        Column(modifier = Modifier.padding(start = 6.dp)) {
+                            Text(mode.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(mode.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                if (processingMode == ProcessingMode.MOBILE_HYBRID) {
+                    OutlinedTextField(
+                        value = modelName,
+                        onValueChange = { modelName = it },
+                        label = { Text("Active Model ID") },
+                        supportingText = { Text(selectedModelSpec.note, fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     Text("Translation Depth & Thinking Mode", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     TranslationQualityMode.entries.forEach { mode ->
                         val isThinkingOption = mode == TranslationQualityMode.THINKING
@@ -513,11 +859,7 @@ fun SettingsScreen(
                                     color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = if (!enabled) {
-                                        "Unavailable for $modelName (requires Gemini 2.5/3.x/4 or DeepSeek Reasoner)"
-                                    } else {
-                                        mode.subtitle
-                                    },
+                                    text = if (!enabled) "Unavailable for $modelName" else mode.subtitle,
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -543,11 +885,6 @@ fun SettingsScreen(
                 } else {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Text("PC GPU Backend (manga-image-translator)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Connects to PC running: python -m manga_translator local -v --mode api --host 0.0.0.0 --port 5003 --use-gpu",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it; serverTestResult = null },
@@ -622,277 +959,9 @@ fun SettingsScreen(
                     }
                     StatusBanner(serverTestResult)
                 }
-            }
-        }
-
-        // 2. Ad & Popup Blocking (Browser Shield)
-        item(key = "adblock") {
-            val adSummary = if (!adBlockEnabled) {
-                "Disabled for in-app browser"
-            } else if (popupBlockStrict) {
-                "ON · Strict Popup & Redirect Protection"
-            } else {
-                "ON · Standard Ad Blocking"
-            }
-            CollapsibleSettingsCard(
-                title = "Ad & Popup Blocking",
-                summary = adSummary,
-                expanded = expandAdBlockSection,
-                onToggle = { expandAdBlockSection = !expandAdBlockSection }
-            ) {
-                SwitchRow(
-                    title = "Ad & Popup Blocking",
-                    subtitle = "Block common ads, trackers, and overlays inside the app's built-in browser while preserving manga images",
-                    checked = adBlockEnabled,
-                    onCheckedChange = {
-                        adBlockEnabled = it
-                        triggerAutoSave()
-                    }
-                )
-                if (adBlockEnabled) {
-                    SwitchRow(
-                        title = "Strict Popup Protection",
-                        subtitle = "Block unsolicited popups, new tabs, notification prompts, deceptive downloads, and external redirects",
-                        checked = popupBlockStrict,
-                        onCheckedChange = {
-                            popupBlockStrict = it
-                            triggerAutoSave()
-                        }
-                    )
-                    OutlinedTextField(
-                        value = adBlockAllowlist,
-                        onValueChange = { adBlockAllowlist = it },
-                        label = { Text("Custom Website Allowlist (Optional)") },
-                        placeholder = { Text("e.g. example.com, mangadex.org") },
-                        supportingText = { Text("Comma-separated domains where ad blocking is disabled", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    var filterRefreshTrigger by remember { mutableIntStateOf(0) }
-                    val statsSnapshot by produceState(
-                        initialValue = com.mangatranslator.app.webview.AdBlocker.getStats(),
-                        key1 = expandAdBlockSection,
-                        key2 = filterRefreshTrigger
-                    ) {
-                        value = com.mangatranslator.app.webview.AdBlocker.reloadStatsOrCached(context)
-                    }
-                    var isUpdatingFilters by remember { mutableStateOf(false) }
-                    var filterUpdateNotice by remember { mutableStateOf<String?>(null) }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Content Shield Filter Engine",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "${statsSnapshot.totalRules} active rules (${statsSnapshot.blockedDomainCount + statsSnapshot.thirdPartyDomainCount} domains, ${statsSnapshot.cosmeticRuleCount} cosmetic)",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Optional update downloads community lists (CC BY-SA / GPLv3, easylist.to)",
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            filterUpdateNotice?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        OutlinedButton(
-                            enabled = !isUpdatingFilters,
-                            onClick = {
-                                isUpdatingFilters = true
-                                filterUpdateNotice = "Updating lists…"
-                                scope.launch {
-                                    val res = com.mangatranslator.app.webview.AdBlocker.engine.updateFilterListsFromWeb(context)
-                                    isUpdatingFilters = false
-                                    filterUpdateNotice = res.fold(
-                                        onSuccess = { st ->
-                                            filterRefreshTrigger++
-                                            "Updated: ${st.totalRules} active rules"
-                                        },
-                                        onFailure = { e -> "Update failed: ${e.message ?: "network error"}" }
-                                    )
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(if (isUpdatingFilters) "Updating…" else "Update Lists", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Typography, Tone, SFX & Glossary
-        item(key = "style_glossary") {
-            CollapsibleSettingsCard(
-                title = "Comic Font, Style, SFX & Glossary",
-                summary = "${comicFontStyle.label} · $genreTone · SFX: ${sfxMode.label}",
-                expanded = expandStyleSection,
-                onToggle = { expandStyleSection = !expandStyleSection }
-            ) {
-                Text("Comic Font & Lettering", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ComicFontStyle.entries.forEach { fontOpt ->
-                        FilterChip(
-                            selected = comicFontStyle == fontOpt,
-                            onClick = {
-                                comicFontStyle = fontOpt
-                                triggerAutoSave()
-                            },
-                            label = { Text(fontOpt.label, fontSize = 11.sp) }
-                        )
-                    }
-                }
-                SwitchRow(
-                    title = "All-Caps English Lettering",
-                    subtitle = "Classic uppercase comic dialogue for English (Hindi & CJK always keep natural casing)",
-                    checked = allCapsEnglish,
-                    onCheckedChange = {
-                        allCapsEnglish = it
-                        triggerAutoSave()
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                SwitchRow(
-                    title = "Faithful Direct Dialogue",
-                    subtitle = "Translate strong idioms and rough dialogue without softening tone",
-                    checked = isMatureUncensored,
-                    onCheckedChange = {
-                        isMatureUncensored = it
-                        triggerAutoSave()
-                    }
-                )
-                SwitchRow(
-                    title = "Preserve Honorifics",
-                    subtitle = "Keep -san, -kun, senpai, oppa, hyung",
-                    checked = preserveHonorifics,
-                    onCheckedChange = {
-                        preserveHonorifics = it
-                        triggerAutoSave()
-                    }
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                Text("Sound Effect (SFX) Translation", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    SfxTranslationMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = sfxMode == mode,
-                            onClick = {
-                                sfxMode = mode
-                                triggerAutoSave()
-                            },
-                            label = { Text(mode.label, fontSize = 11.sp) }
-                        )
-                    }
-                }
-                Text(sfxMode.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                Text("Genre Tone", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf("Scanlation Natural", "Action Shonen", "Seinen Dark", "Romance").forEach { tone ->
-                        FilterChip(
-                            selected = genreTone == tone,
-                            onClick = {
-                                genreTone = tone
-                                triggerAutoSave()
-                            },
-                            label = { Text(tone, fontSize = 11.sp) }
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = storyContextHint,
-                    onValueChange = { storyContextHint = it },
-                    label = { Text("Story Context (Optional)") },
-                    placeholder = { Text("e.g. Dark fantasy; MC is a stoic hunter") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text("Manual & Locked Glossary", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = glossarySrcDraft,
-                        onValueChange = { glossarySrcDraft = it },
-                        label = { Text("Source", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = glossaryEnDraft,
-                        onValueChange = { glossaryEnDraft = it },
-                        label = { Text("Preferred", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalIconButton(
-                        onClick = {
-                            val src = glossarySrcDraft.trim()
-                            val en = glossaryEnDraft.trim()
-                            if (src.isNotBlank() && en.isNotBlank()) {
-                                val line = "$src = $en"
-                                glossaryEntries = if (glossaryEntries.isBlank()) line else "$glossaryEntries\n$line"
-                                glossarySrcDraft = ""
-                                glossaryEnDraft = ""
-                                triggerAutoSave()
-                            }
-                        },
-                        enabled = glossarySrcDraft.isNotBlank() && glossaryEnDraft.isNotBlank()
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Glossary Entry")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = glossaryEntries,
-                    onValueChange = { glossaryEntries = it },
-                    label = { Text("Glossary Terms (one per line: Source = Translation)") },
-                    placeholder = { Text("e.g. ジンウ = Jin-Woo") },
-                    minLines = 2,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // 4. Source Language, Reading Direction, ONNX Detector & Cache
-        item(key = "source_detector") {
-            CollapsibleSettingsCard(
-                title = "Source Script, Reading Order & Detector",
-                summary = "${sourceLanguage.label} · ${readingDirection.label}",
-                expanded = expandSourceSection,
-                onToggle = { expandSourceSection = !expandSourceSection }
-            ) {
-                Text("Source Language", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Source Script", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -909,7 +978,6 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 Text("Reading Direction", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -929,8 +997,8 @@ fun SettingsScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 SwitchRow(
-                    title = "Hardware Acceleration (NNAPI / XNNPACK)",
-                    subtitle = "Speeds up INT8 comic text detector on supported NPUs",
+                    title = "Hardware Acceleration (XNNPACK)",
+                    subtitle = "Optimized ARM NEON/XNNPACK inference for on-device ONNX INT8 comic detector",
                     checked = enableOnnxAccel,
                     onCheckedChange = {
                         enableOnnxAccel = it
@@ -966,90 +1034,73 @@ fun SettingsScreen(
                     onValueChangeFinished = { triggerAutoSave() },
                     valueRange = 0.20f..0.75f
                 )
-            }
-        }
 
-        // 5. Reader Interface, Smart Scrolling & Advanced Diagnostics
-        item(key = "interface_diag") {
-            val uiSummary = buildString {
-                append("${appThemeMode.label} Theme")
-                append(" · ")
-                append(if (smartScrollEnabled) "Smart Scroll (${smartScrollMode.label})" else "Original Site Scroll")
-                append(" · ")
-                append(if (emojiProgressEnabled) "Emoji Ring" else "Top Progress")
-                if (advancedDiagnosticsEnabled) append(" · Diagnostics")
-            }
-            CollapsibleSettingsCard(
-                title = "Reader Interface, Theme & Diagnostics",
-                summary = uiSummary,
-                expanded = expandInterfaceSection,
-                onToggle = { expandInterfaceSection = !expandInterfaceSection }
-            ) {
-                Text(
-                    text = "App Theme",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                OutlinedTextField(
+                    value = adBlockAllowlist,
+                    onValueChange = { adBlockAllowlist = it },
+                    label = { Text("AdBlock Custom Website Allowlist") },
+                    placeholder = { Text("e.g. example.com, mangadex.org") },
+                    supportingText = { Text("Comma-separated domains where ad blocking is disabled", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = appThemeMode == mode,
-                            onClick = {
-                                appThemeMode = mode
-                                triggerAutoSave()
-                            },
-                            label = { Text(mode.label, fontSize = 12.sp) }
-                        )
-                    }
+
+                var filterRefreshTrigger by remember { mutableIntStateOf(0) }
+                val statsSnapshot by produceState(
+                    initialValue = com.mangatranslator.app.webview.AdBlocker.getStats(),
+                    key1 = expandAdvancedSection,
+                    key2 = filterRefreshTrigger
+                ) {
+                    value = com.mangatranslator.app.webview.AdBlocker.reloadStatsOrCached(context)
                 }
-                Text(
-                    text = "System tracks Android Dark Mode automatically; Dark uses pure OLED black (#000000) behind comic pages.",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                SwitchRow(
-                    title = "Smart Comic Scrolling (WebView)",
-                    subtitle = "Optional enhanced Webtoon vertical continuous scrolling or Horizontal manga swipe on comic pages. OFF preserves original website layout.",
-                    checked = smartScrollEnabled,
-                    onCheckedChange = {
-                        smartScrollEnabled = it
-                        triggerAutoSave()
-                    }
-                )
-                if (smartScrollEnabled) {
-                    Text(
-                        text = "Scrolling Layout Mode",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        SmartScrollMode.entries.forEach { sMode ->
-                            FilterChip(
-                                selected = smartScrollMode == sMode,
-                                onClick = {
-                                    smartScrollMode = sMode
-                                    triggerAutoSave()
-                                },
-                                label = { Text(sMode.label, fontSize = 11.sp) }
-                            )
+                var isUpdatingFilters by remember { mutableStateOf(false) }
+                var filterUpdateNotice by remember { mutableStateOf<String?>(null) }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Content Shield Filter Engine", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "${statsSnapshot.totalRules} active rules (${statsSnapshot.blockedDomainCount + statsSnapshot.thirdPartyDomainCount} domains, ${statsSnapshot.cosmeticRuleCount} cosmetic)",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        filterUpdateNotice?.let { msg ->
+                            Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
-                    Text(
-                        text = smartScrollMode.subtitle,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    OutlinedButton(
+                        enabled = !isUpdatingFilters,
+                        onClick = {
+                            isUpdatingFilters = true
+                            filterUpdateNotice = "Updating lists…"
+                            scope.launch {
+                                val res = com.mangatranslator.app.webview.AdBlocker.engine.updateFilterListsFromWeb(context)
+                                isUpdatingFilters = false
+                                filterUpdateNotice = res.fold(
+                                    onSuccess = { st ->
+                                        filterRefreshTrigger++
+                                        "Updated: ${st.totalRules} active rules"
+                                    },
+                                    onFailure = { e -> "Update failed: ${e.message ?: "network error"}" }
+                                )
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(if (isUpdatingFilters) "Updating…" else "Update Lists", fontSize = 11.sp)
+                    }
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 SwitchRow(
                     title = "Emoji Progress Indicator",
-                    subtitle = "Display a small circular stage emoji ring near the reader edge instead of the top progress bar",
+                    subtitle = "Display a small stage emoji ring near the reader edge instead of the top progress bar",
                     checked = emojiProgressEnabled,
                     onCheckedChange = {
                         emojiProgressEnabled = it
@@ -1057,12 +1108,6 @@ fun SettingsScreen(
                     }
                 )
                 if (emojiProgressEnabled) {
-                    Text(
-                        text = "Indicator Edge Position",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = emojiProgressSide == ProgressEdge.LEFT,
@@ -1081,39 +1126,13 @@ fun SettingsScreen(
                             label = { Text("Right Edge", fontSize = 12.sp) }
                         )
                     }
-                    Text(
-                        text = "\uD83D\uDD0D Detection · \uD83D\uDCDD OCR · \uD83C\uDF10 Translation · \uD83E\uDDF9 Restoration · \u2728\uFE0F Rendering",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 SwitchRow(
                     title = "Show Processing Diagnostics Panel",
-                    subtitle = "Adds an optional expandable card after translation with detection, OCR, AI timing, region count, model, and resolution telemetry",
+                    subtitle = "Adds an optional expandable card after translation with timing, region count, and model telemetry",
                     checked = advancedDiagnosticsEnabled,
                     onCheckedChange = {
                         advancedDiagnosticsEnabled = it
-                        triggerAutoSave()
-                    }
-                )
-            }
-        }
-
-        // 6. Privacy — RAM-Only Incognito Mode
-        item(key = "privacy") {
-            CollapsibleSettingsCard(
-                title = "Privacy (Incognito Mode)",
-                summary = if (incognitoMode) "ACTIVE: Memory only, zero new history" else "OFF: History & cache saved locally",
-                expanded = expandPrivacySection,
-                onToggle = { expandPrivacySection = !expandPrivacySection }
-            ) {
-                SwitchRow(
-                    title = "RAM-Only Incognito Mode",
-                    subtitle = "Process imported images and translations in memory without saving new history, thumbnails, or cache to disk. Existing saved history is kept untouched. Note: External AI providers still receive data over HTTPS, and system WebView/clipboard manage their own buffers.",
-                    checked = incognitoMode,
-                    onCheckedChange = {
-                        incognitoMode = it
                         triggerAutoSave()
                     }
                 )
@@ -1139,19 +1158,6 @@ fun SettingsScreen(
                 ) {
                     Text("Clear Library", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                 }
-            }
-        }
-
-        item(key = "save_explicit") {
-            Button(
-                onClick = {
-                    val snap = buildCurrentConfig()
-                    lastSyncedConfig = snap
-                    onSaveConfig(snap)
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Save Settings Now", fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(12.dp))
         }

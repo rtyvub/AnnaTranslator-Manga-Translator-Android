@@ -41,7 +41,12 @@ fun ApiKeySetupDialog(
 ) {
     val context = LocalContext.current
     var selectedProvider by remember { mutableStateOf(initialConfig.provider) }
-    var apiKey by remember { mutableStateOf(initialConfig.apiKey) }
+    var apiKeysMap by remember {
+        mutableStateOf(
+            ApiProvider.entries.associateWith { p -> initialConfig.keyFor(p) }
+        )
+    }
+    var apiKey by remember { mutableStateOf(apiKeysMap[selectedProvider].orEmpty()) }
     var modelName by remember { mutableStateOf(initialConfig.modelName) }
     var isKeyVisible by remember { mutableStateOf(false) }
 
@@ -96,13 +101,16 @@ fun ApiKeySetupDialog(
                         FilterChip(
                             selected = selectedProvider == provider,
                             onClick = {
+                                apiKeysMap = apiKeysMap + (selectedProvider to apiKey.trim())
                                 selectedProvider = provider
+                                apiKey = apiKeysMap[provider].orEmpty()
                                 modelName = provider.defaultModel()
                                 testStatus = null
                             },
                             label = {
+                                val savedSuffix = if (apiKeysMap[provider].orEmpty().isNotBlank()) " ✓" else ""
                                 Text(
-                                    text = if (provider.hasFreeTier) "${provider.displayName} (Free)" else provider.displayName,
+                                    text = (if (provider.hasFreeTier) "${provider.displayName} (Free)" else provider.displayName) + savedSuffix,
                                     fontSize = 11.sp
                                 )
                             }
@@ -134,21 +142,23 @@ fun ApiKeySetupDialog(
                         ) {
                             Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Get ${selectedProvider.displayName} Key")
+                            Text(selectedProvider.getKeyButtonLabel)
                         }
                     }
                 }
 
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "2. Paste API Key ($modelName)",
+                    text = "2. ${selectedProvider.keyFieldLabel} ($modelName)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = {
-                        apiKey = it.trim()
+                        val trimmed = it.trim()
+                        apiKey = trimmed
+                        apiKeysMap = apiKeysMap + (selectedProvider to trimmed)
                         testStatus = null
                     },
                     modifier = Modifier
@@ -296,10 +306,12 @@ fun ApiKeySetupDialog(
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = {
+                                val finalKeys = apiKeysMap + (selectedProvider to apiKey.trim())
                                 onSave(
                                     initialConfig.copy(
                                         provider = selectedProvider,
-                                        apiKey = apiKey,
+                                        apiKey = apiKey.trim(),
+                                        apiKeys = finalKeys,
                                         modelName = modelName,
                                         isMatureUncensored = isMatureUncensored,
                                         preserveHonorifics = preserveHonorifics,

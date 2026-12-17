@@ -154,7 +154,7 @@ class CanvasTypesetter {
             strokePaint.typeface = tf
             strokePaint.textSize = effectiveFontSize
             strokePaint.color = strokeColor
-            val strokeRatio = if (region.textType == TextType.SFX || plan.isExpressive) 0.22f else 0.16f
+            val strokeRatio = if (region.textType == TextType.SFX || region.textType == TextType.NARRATION || plan.isExpressive) 0.22f else 0.16f
             strokePaint.strokeWidth = max(2.2f, effectiveFontSize * strokeRatio)
 
             // Add 2px horizontal slack so StaticLayout never re-wraps already validated whole-word lines

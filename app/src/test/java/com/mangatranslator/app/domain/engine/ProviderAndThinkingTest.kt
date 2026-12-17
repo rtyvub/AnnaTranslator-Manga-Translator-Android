@@ -11,6 +11,7 @@ import com.mangatranslator.app.domain.model.TextType
 import com.mangatranslator.app.domain.model.ThinkingDepth
 import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.domain.model.TranslationQualityMode
+import com.mangatranslator.app.domain.model.TranslationTone
 import com.mangatranslator.app.imageprocessing.SplitMobilePipeline
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.int
@@ -356,5 +357,79 @@ class ProviderAndThinkingTest {
         assertEquals(TextBatchTranslator.SeriesGlossaryEntry("ミンホ", "Minho", "Male"), parsed.glossaryUpdates[0])
         assertEquals(TextBatchTranslator.SeriesGlossaryEntry("スジ", "Suzy", "Female"), parsed.glossaryUpdates[1])
         assertEquals(TextBatchTranslator.SeriesGlossaryEntry("影", "Shadow", ""), parsed.glossaryUpdates[2])
+    }
+
+    @Test
+    fun `per-provider api keys remain isolated when switching providers`() {
+        val base = TranslationConfig()
+            .withProviderApiKey(ApiProvider.DEEPL, "deepl-uuid-1234:fx")
+            .withProviderApiKey(ApiProvider.DEEPSEEK, "sk-deepseek-999")
+            .withProviderApiKey(ApiProvider.GEMINI, "AIzaGeminiTestKey")
+
+        val onDeepSeek = base.withSelectedProvider(ApiProvider.DEEPSEEK)
+        assertEquals("sk-deepseek-999", onDeepSeek.apiKey)
+        assertEquals("deepl-uuid-1234:fx", onDeepSeek.keyFor(ApiProvider.DEEPL))
+        assertEquals("AIzaGeminiTestKey", onDeepSeek.keyFor(ApiProvider.GEMINI))
+        assertEquals("", onDeepSeek.keyFor(ApiProvider.SARVAM))
+
+        val onSarvam = onDeepSeek.withSelectedProvider(ApiProvider.SARVAM)
+        assertEquals("", onSarvam.apiKey)
+        assertEquals("deepl-uuid-1234:fx", onSarvam.keyFor(ApiProvider.DEEPL))
+        assertEquals("DeepL API Key", ApiProvider.DEEPL.keyFieldLabel)
+        assertEquals("Get DeepL API Key", ApiProvider.DEEPL.getKeyButtonLabel)
+    }
+
+    @Test
+    fun `all four translation tones wire cleanly into llm gemini deepl and sarvam payloads`() {
+        val matureCfg = TranslationConfig(
+            provider = ApiProvider.GEMINI,
+            modelName = "gemini-3.8-flash",
+            genreTone = TranslationTone.MATURE_UNCENSORED.label,
+            isMatureUncensored = true
+        )
+        val prompt = translator.buildTextOnlyPrompt(
+            blocks = sampleBlocks,
+            readingOrder = ReadingOrder.RTL,
+            config = matureCfg,
+            previousPageContext = emptyList()
+        )
+        assertTrue(prompt.contains("TONE OVERLAY (Mature / Uncensored)"))
+        assertTrue(prompt.contains("without censoring, euphemizing, or softening"))
+
+        val geminiJson = translator.buildGeminiRequestJson(prompt, matureCfg)
+        val safety = geminiJson["safetySettings"]!!.jsonArray
+        assertEquals(4, safety.size)
+        assertTrue(safety.all { it.jsonObject["threshold"]?.jsonPrimitive?.content == "BLOCK_NONE" })
+
+        val naturalGeminiJson = translator.buildGeminiRequestJson(
+            prompt,
+            TranslationConfig(provider = ApiProvider.GEMINI, genreTone = TranslationTone.NATURAL_SCANLATION.label)
+        )
+        assertFalse(naturalGeminiJson.containsKey("safetySettings"))
+
+        val deeplMature = translator.buildDeepLRequestJson(sampleBlocks, matureCfg.copy(provider = ApiProvider.DEEPL))
+        assertEquals("prefer_less", deeplMature["formality"]?.jsonPrimitive?.content)
+        assertTrue(deeplMature["context"]?.jsonPrimitive?.content?.contains("Page bubbles:") == true)
+        assertEquals(4, deeplMature["custom_instructions"]!!.jsonArray.size)
+
+        val deeplLiteral = translator.buildDeepLRequestJson(
+            sampleBlocks,
+            TranslationConfig(provider = ApiProvider.DEEPL, genreTone = TranslationTone.LITERAL_FAITHFUL.label)
+        )
+        assertEquals("default", deeplLiteral["formality"]?.jsonPrimitive?.content)
+
+        val sarvamLiteral = translator.buildSarvamRequestJson(
+            "Hello",
+            "mayura:v1",
+            TranslationConfig(provider = ApiProvider.SARVAM, genreTone = TranslationTone.LITERAL_FAITHFUL.label)
+        )
+        assertEquals("classic-colloquial", sarvamLiteral["mode"]?.jsonPrimitive?.content)
+
+        val sarvamGritty = translator.buildSarvamRequestJson(
+            "Hello",
+            "mayura:v1",
+            TranslationConfig(provider = ApiProvider.SARVAM, genreTone = TranslationTone.GRITTY_PUNCHY.label)
+        )
+        assertEquals("modern-colloquial", sarvamGritty["mode"]?.jsonPrimitive?.content)
     }
 }

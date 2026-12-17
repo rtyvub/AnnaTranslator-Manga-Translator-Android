@@ -99,22 +99,44 @@ class TypesettingLayoutPlanner(
             var right = (box.xmax * pageWidth + shiftX).coerceIn(left + 8f, pageWidth.toFloat())
             var bottom = (box.ymax * pageHeight + shiftY).coerceIn(top + 8f, pageHeight.toFloat())
 
-            // When preserving original complex SFX lettering, anchor caption neatly adjacent below/above original art
+            // When preserving original complex SFX lettering, anchor caption neatly adjacent without colliding with neighbor boxes
             val adjacentCaption = region.preserveOriginalArtwork
             if (adjacentCaption) {
-                val origW = right - left
+                val origLeft = left
+                val origTop = top
+                val origRight = right
+                val origBottom = bottom
+                val origW = origRight - origLeft
                 val captionW = max(origW, pageMinDim * 0.16f).coerceAtMost(pageWidth - 12f)
-                val centerX = (left + right) / 2f
+                val centerX = (origLeft + origRight) / 2f
                 left = (centerX - captionW / 2f).coerceIn(6f, max(6f, pageWidth - captionW - 6f))
                 right = left + captionW
                 val captionH = (pageMinDim * 0.045f).coerceIn(24f, 56f)
-                if (bottom + captionH + 6f <= pageHeight) {
-                    top = bottom + 4f
-                    bottom = top + captionH
-                } else {
-                    bottom = (top - 4f).coerceAtLeast(captionH + 6f)
-                    top = bottom - captionH
+
+                val candidatePositions = buildList {
+                    if (origBottom + captionH + 6f <= pageHeight) {
+                        add((origBottom + 4f) to (origBottom + 4f + captionH))
+                    }
+                    if (origTop - 4f - captionH >= 4f) {
+                        add((origTop - 4f - captionH) to (origTop - 4f))
+                    }
+                    val midY = ((origTop + origBottom - captionH) / 2f).coerceIn(4f, max(4f, pageHeight - captionH - 4f))
+                    add(midY to (midY + captionH))
                 }
+                val otherRects = visible.filter { it.id != region.id }.map { other ->
+                    val ob = other.toNormalizedBox()
+                    floatArrayOf(ob.xmin * pageWidth, ob.ymin * pageHeight, ob.xmax * pageWidth, ob.ymax * pageHeight)
+                }
+                val bestPos = candidatePositions.minByOrNull { (ct, cb) ->
+                    otherRects.sumOf { r ->
+                        val ox = (min(right, r[2]) - max(left, r[0])).coerceAtLeast(0f)
+                        val oy = (min(cb, r[3]) - max(ct, r[1])).coerceAtLeast(0f)
+                        (ox * oy).toDouble()
+                    }
+                } ?: candidatePositions.first()
+
+                top = bestPos.first
+                bottom = bestPos.second
             }
 
             val boxW = right - left

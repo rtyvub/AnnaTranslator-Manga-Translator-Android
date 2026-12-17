@@ -237,4 +237,37 @@ class AdBlockEngineTest {
         assertEquals("[data-gtm-recommend-ad]", selectors[1])
         assertEquals(222, selectors.size) // 2 domain rules + 220 capped global rules
     }
+
+    @Test
+    fun blocksAggregatorAdNetworksAndZoneImagesWhilePreservingComicCdns() {
+        val page = "https://example-manga.net/g/555111/"
+        val allow = emptySet<String>()
+
+        assertTrue(engine.shouldBlockRequest("https://poweredby.jads.co/ad.js", page, allow, WebResourceKind.SCRIPT))
+        assertTrue(engine.shouldBlockRequest("https://cdn.trafficjunky.net/banner/a.js", page, allow, WebResourceKind.SCRIPT))
+        assertTrue(engine.shouldBlockRequest("https://syndication.realsrv.com/splash.php", page, allow, WebResourceKind.SUBDOCUMENT))
+        assertTrue(engine.shouldBlockRequest("https://ad.pemsrv.com/zone.js", page, allow, WebResourceKind.SCRIPT))
+        assertTrue(engine.shouldBlockRequest("https://ads.thirdparty-rotator.com/delivery/ck.php?zoneid=99", page, allow, WebResourceKind.IMAGE))
+
+        assertFalse(engine.shouldBlockRequest("https://i.nhentai.net/galleries/123456/1.webp", page, allow, WebResourceKind.IMAGE))
+    }
+
+    @Test
+    fun smartScrollAndAdGuardScriptsContainDuplicationAndCosmeticFixes() {
+        val smartScroll = resolveAssetFile("smart_scroll.js").readText()
+        assertTrue(smartScroll.contains("slot.dataset.slotLoaded"))
+        assertTrue(smartScroll.contains("slot.dataset.nextTriggered"))
+        assertTrue(smartScroll.contains("img.onload = null"))
+        assertTrue(smartScroll.contains("flex-direction: column"))
+
+        val bridgeJs = resolveAssetFile("manga_bridge.js").readText()
+        assertTrue(bridgeJs.contains("mangaSetBottomClearance"))
+        assertTrue(bridgeJs.contains("img.onload = null"))
+
+        val guardJs = resolveAssetFile("ad_guard.js").readText()
+        assertTrue(guardJs.contains("__manga_adblock_extra_style"))
+        assertTrue(guardJs.contains("isValidCssSelector"))
+        assertTrue(guardJs.contains("HTMLAnchorElement.prototype.click"))
+        assertTrue(guardJs.contains("attachObserverIfReady"))
+    }
 }

@@ -62,13 +62,9 @@ class BubbleInpainter {
                 return@map region
             }
 
-            // 2. Analyze perimeter pixels around text region to distinguish solid bubbles vs complex artwork
+            // 2. Analyze perimeter & interior pixels to distinguish solid bubbles vs dark banners vs complex SFX
             val borderStats = analyzeBorder(sourceBitmap, left, top, right, bottom)
-            val resolvedHint = if (borderStats.isUniform) {
-                if (borderStats.luminance < 110.0) "black" else "white"
-            } else {
-                region.backgroundColorHint
-            }
+            var resolvedHint = if (borderStats.luminance < 110.0) "black" else "white"
 
             if (region.textType != TextType.SFX && borderStats.isUniform) {
                 // Clean solid speech bubble interior — use gentle inset oval/rounded rect to preserve black ink border & artwork
@@ -86,14 +82,15 @@ class BubbleInpainter {
                 }
                 region.copy(backgroundColorHint = resolvedHint)
             } else if (region.textType == TextType.SFX && borderStats.isComplexArtwork) {
-                // Detailed illustration/screentone behind SFX: leave original brushwork untouched and render nearby translation
+                // Detailed illustration/screentone behind genuine SFX: leave original brushwork untouched and render nearby translation
                 region.copy(
                     backgroundColorHint = resolvedHint,
                     preserveOriginalArtwork = true
                 )
             } else {
-                // Plain gradient / low-complexity textured SFX or free text: stroke diffusion
-                inpaintTextStrokesByDiffusion(resultBitmap, canvas, left, top, right, bottom, borderStats)
+                // Narration boxes, titles, credits, subtitles, or gradient SFX: erase text strokes via neighbor diffusion
+                val dominantLum = inpaintTextStrokesByDiffusion(resultBitmap, canvas, left, top, right, bottom, borderStats)
+                resolvedHint = if (dominantLum < 110.0) "black" else "white"
                 region.copy(backgroundColorHint = resolvedHint)
             }
         }
@@ -134,54 +131,41 @@ class BubbleInpainter {
         right: Int,
         bottom: Int,
         borderStats: BorderStats
-    ) {
+    ): Double {
         val w = right - left
         val h = bottom - top
-        if (w <= 4 || h <= 4 || w * h > 450_000) {
-            // Fallback fill for huge boxes to stay sub-20ms
+        if (w <= 4 || h <= 4 || w * h > 900_000) {
+            // Fallback fill for extreme regions
             fillPaint.color = borderStats.cleanColor
             canvas.drawRoundRect(
                 RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
                 8f, 8f, fillPaint
             )
-            return
+            return borderStats.luminance
         }
 
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, left, top, w, h)
 
-        val bgLum = borderStats.luminance
+        val bgLum = computeDominantRegionLuminance(pixels, w, h, borderStats.luminance)
         val rawMask = BooleanArray(w * h)
         for (i in pixels.indices) {
             val p = pixels[i]
             val lum = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
-            // Detect dark ink on light background or bright text on dark background (with strong contrast diff)
-            val diff = abs(lum - bgLum)
-            if (diff > 45.0) {
+            // Detect dark ink on light ground, bright text on dark ground, and outlined halos around text
+            if (abs(lum - bgLum) > 36.0) {
                 rawMask[i] = true
             }
         }
 
         // Keep 1px outer ring unmasked so boundary neighbors anchor cleanly
-        for (x in 0 until w) {
-            rawMask[x] = false
-            rawMask[(h - 1) * w + x] = false
-        }
-        for (y in 0 until h) {
-            rawMask[y * w] = false
-            rawMask[y * w + (w - 1)] = false
-        }
+        clearOuterRingMask(rawMask, w, h)
 
-        // Dilate mask by 1px to catch anti-aliased character outlines
-        val mask = BooleanArray(w * h)
-        for (y in 1 until h - 1) {
-            for (x in 1 until w - 1) {
-                val idx = y * w + x
-                if (rawMask[idx] || rawMask[idx - 1] || rawMask[idx + 1] || rawMask[idx - w] || rawMask[idx + w]) {
-                    mask[idx] = true
-                }
-            }
-        }
+        // Dilate mask by 2px (two 1px passes) to catch anti-aliased outlines and white halos around text
+        val maskPass1 = dilateMaskOnePx(rawMask, w, h)
+        clearOuterRingMask(maskPass1, w, h)
+        val mask = dilateMaskOnePx(maskPass1, w, h)
+        clearOuterRingMask(mask, w, h)
 
         // Multi-pass fast neighbor diffusion (telea-lite) from unmasked borders inward
         val total = w * h
@@ -190,7 +174,7 @@ class BubbleInpainter {
         val frontier = IntArray(total)
         val offsets = intArrayOf(-1, 1, -w, w, -w - 1, -w + 1, w - 1, w + 1)
 
-        repeat(10) {
+        repeat(12) {
             var remaining = false
             var frontierCount = 0
             for (y in 1 until h - 1) {
@@ -229,6 +213,31 @@ class BubbleInpainter {
         }
 
         bitmap.setPixels(pixels, 0, w, left, top, w, h)
+        return bgLum
+    }
+
+    private fun clearOuterRingMask(mask: BooleanArray, w: Int, h: Int) {
+        for (x in 0 until w) {
+            mask[x] = false
+            mask[(h - 1) * w + x] = false
+        }
+        for (y in 0 until h) {
+            mask[y * w] = false
+            mask[y * w + (w - 1)] = false
+        }
+    }
+
+    private fun dilateMaskOnePx(src: BooleanArray, w: Int, h: Int): BooleanArray {
+        val out = BooleanArray(src.size)
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                val idx = y * w + x
+                if (src[idx] || src[idx - 1] || src[idx + 1] || src[idx - w] || src[idx + w]) {
+                    out[idx] = true
+                }
+            }
+        }
+        return out
     }
 
     internal data class BorderStats(
@@ -337,6 +346,36 @@ class BubbleInpainter {
                 else -> (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
             }
             return BorderStats(snappedColor, meanLum, isUniform, isComplexArtwork)
+        }
+
+        /**
+         * Finds the dominant interior background luminance via a 16-bin histogram so
+         * dark title banners with outer white frames never get inverted into masking out the banner.
+         */
+        internal fun computeDominantRegionLuminance(
+            pixels: IntArray,
+            w: Int,
+            h: Int,
+            fallbackLum: Double
+        ): Double {
+            if (pixels.isEmpty() || w <= 2 || h <= 2) return fallbackLum
+            val binCounts = IntArray(16)
+            val binLumSums = DoubleArray(16)
+            val step = max(1, pixels.size / 1024)
+            var i = 0
+            while (i < pixels.size) {
+                val p = pixels[i]
+                val lum = 0.299 * ((p ushr 16) and 0xFF) + 0.587 * ((p ushr 8) and 0xFF) + 0.114 * (p and 0xFF)
+                val bin = (lum / 16.0).toInt().coerceIn(0, 15)
+                binCounts[bin]++
+                binLumSums[bin] += lum
+                i += step
+            }
+            var bestBin = 0
+            for (b in 1 until 16) {
+                if (binCounts[b] > binCounts[bestBin]) bestBin = b
+            }
+            return if (binCounts[bestBin] > 0) binLumSums[bestBin] / binCounts[bestBin] else fallbackLum
         }
     }
 }

@@ -44,18 +44,10 @@ class OpenAITranslationEngine(
     }
 
     private fun buildPrompt(config: TranslationConfig): String {
-        val ratingRule = if (config.isMatureUncensored) {
-            "RATING: 18+ MATURE. Do NOT sanitize or censor curse words, crude slang, profanity, or sexual innuendos. Translate raw vulgarity directly."
-        } else {
-            "RATING: ALL AGES. Keep dialogue broadcast-safe without heavy profanity."
-        }
-
-        val honorificRule = if (config.preserveHonorifics) {
-            "HONORIFICS: Preserve authentic Asian honorifics (-san, -kun, -chan, -senpai, hyung, oppa, noona, gege, shifu)."
-        } else {
-            "HONORIFICS: Localize honorifics naturally into western conversational English."
-        }
-
+        val baseAndTone = TranslationTonePrompts.buildLlmBasePrompt(
+            config = config,
+            sfxRule = "Translate comic sound effects & mimetics vividly into matching target SFX where present."
+        )
         val contextRule = if (config.storyContextHint.isNotBlank()) {
             "STORY CONTEXT: ${config.storyContextHint}."
         } else ""
@@ -64,10 +56,7 @@ class OpenAITranslationEngine(
         } else ""
 
         return """
-            You are a master comic scanlator and OCR translator.
-            $ratingRule
-            $honorificRule
-            GENRE TONE: ${config.genreTone.uppercase()}.
+            $baseAndTone
             $contextRule
             $glossaryRule
             Detect all speech bubbles, narration boxes, and text in this comic image. Return ONLY valid JSON:
@@ -78,7 +67,7 @@ class OpenAITranslationEngine(
                   "id": 1,
                   "box_2d": [ymin, xmin, ymax, xmax], // 0-1000 scale
                   "original_text": "source text",
-                  "english_translation": "NATURAL ENGLISH TRANSLATION",
+                  "english_translation": "NATURAL TRANSLATED DIALOGUE",
                   "text_type": "dialogue",
                   "background_color_hint": "white" or "black"
                 }

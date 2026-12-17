@@ -14,6 +14,7 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.mangatranslator.app.domain.engine.SfxOnomatopoeiaLexicon
 import com.mangatranslator.app.domain.model.OcrTextBlock
+import com.mangatranslator.app.domain.model.SfxTranslationMode
 import com.mangatranslator.app.domain.model.SourceLanguage
 import com.mangatranslator.app.domain.model.TextType
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,7 @@ import kotlin.math.roundToInt
 
 /**
  * Offline bundled CJK OCR engine powered by Google ML Kit Text Recognition v2
- * (Japanese, Korean, and Chinese bundled models — zero network latency).
+ * (Japanese, Korean, and Chinese bundled models, zero network latency).
  */
 class MlKitCjkOcrEngine {
 
@@ -53,23 +54,27 @@ class MlKitCjkOcrEngine {
         val elapsedMs: Long
     )
 
+    internal data class SupplementalBlockCandidate(
+        val text: String,
+        val box: RawDetectorBox
+    )
+
     suspend fun recognizeRegions(
         pageBitmap: Bitmap,
         orderedRegions: List<PairedTextRegion>,
-        sourceLanguage: SourceLanguage
+        sourceLanguage: SourceLanguage,
+        sfxMode: SfxTranslationMode = SfxTranslationMode.IMPORTANT_ONLY
     ): OcrBatchResult = withContext(Dispatchers.Default) {
         val startNs = System.nanoTime()
-        if (orderedRegions.isEmpty()) {
+        if (orderedRegions.isEmpty() && pageBitmap.width <= 0) {
             return@withContext OcrBatchResult(emptyList(), "NONE", 0L)
         }
 
-        // Pre-prepare padded, minimum-sized crops on CPU
         val preparedCrops = orderedRegions.mapIndexed { index, paired ->
             val crop = extractPaddedCrop(pageBitmap, paired.textBox)
             Triple(index + 1, paired, crop)
         }
 
-        // Resolve page script on the largest/highest-confidence crop if AUTO (reusing probe Text result)
         val probeResult = when (sourceLanguage) {
             SourceLanguage.JAPANESE -> ProbeScriptResult(ScriptKind.JP, -1, null)
             SourceLanguage.KOREAN -> ProbeScriptResult(ScriptKind.KR, -1, null)
@@ -77,65 +82,270 @@ class MlKitCjkOcrEngine {
             SourceLanguage.AUTO -> detectDominantScript(preparedCrops)
         }
         val resolvedScript = probeResult.script
+        val recognizer = recognizerForScript(resolvedScript)
 
-        val recognizer = when (resolvedScript) {
-            ScriptKind.JP -> japaneseRecognizer
-            ScriptKind.KR -> koreanRecognizer
-            ScriptKind.ZH -> chineseRecognizer
-        }
-
-        val ocrBlocks = coroutineScope {
+        val primaryBlocks = coroutineScope {
             preparedCrops.map { (id, paired, crop) ->
                 async {
+                    val isVert = paired.isVertical
+                    val isFreeText = paired.parentBubble == null && paired.textBox.classId == ReadingOrderSorter.CLASS_TEXT_FREE
+
                     var rawText = if (id == probeResult.probeId && probeResult.reusableText != null) {
-                        formatOrderedText(probeResult.reusableText, paired.isVertical)
+                        formatOrderedText(probeResult.reusableText, isVert)
                     } else {
-                        recognizeSingleCrop(recognizer, crop, paired.isVertical)
+                        recognizeSingleCrop(recognizer, crop, isVert)
                     }
                     var usedRetryPass = false
-                    if (rawText.isBlank() || (paired.textType == TextType.SFX && !SfxOnomatopoeiaLexicon.isPlausibleSfxText(rawText))) {
-                        val enhanced = createHighContrastSfxBitmap(crop)
-                        val retryText = recognizeSingleCrop(recognizer, enhanced, paired.isVertical)
-                        if (enhanced !== crop) enhanced.recycle()
-                        if (retryText.isNotBlank() && (paired.textType != TextType.SFX || SfxOnomatopoeiaLexicon.isPlausibleSfxText(retryText))) {
+
+                    // Retry weak/empty crops (especially white-on-black titles or outlined free text)
+                    if (needsRetryOcr(rawText, paired.textBox)) {
+                        val (retryText, retried) = retryCropWithContrastAndSibling(
+                            crop = crop,
+                            isVertical = isVert,
+                            primaryScript = resolvedScript,
+                            sourceLanguage = sourceLanguage,
+                            currentText = rawText
+                        )
+                        if (retried) {
                             rawText = retryText
                             usedRetryPass = true
                         }
+                    } else if (sourceLanguage == SourceLanguage.AUTO && !containsJapaneseKana(rawText) && !containsHangul(rawText)) {
+                        // On mixed JP/ZH pages, cross-check pure-Hanzi dialogue/captions with Chinese OCR if JP read awkwardly
+                        if (resolvedScript == ScriptKind.JP && paired.textBox.area >= 3000) {
+                            val zhCandidate = recognizeSingleCrop(chineseRecognizer, crop, isVert)
+                            if (cjkReadabilityScore(zhCandidate) > cjkReadabilityScore(rawText) + 1) {
+                                rawText = zhCandidate
+                            }
+                        }
                     }
+
                     if (crop !== pageBitmap) {
                         crop.recycle()
                     }
-                    val validText = if (paired.textType == TextType.SFX) {
+
+                    val b = paired.textBox
+                    val resolvedType = if (isFreeText) {
+                        SfxOnomatopoeiaLexicon.classifyFreeTextType(rawText, b.area)
+                    } else {
+                        paired.textType
+                    }
+
+                    if (sfxMode == SfxTranslationMode.OFF && resolvedType == TextType.SFX) {
+                        return@async null
+                    }
+
+                    val validText = if (resolvedType == TextType.SFX) {
                         SfxOnomatopoeiaLexicon.isPlausibleSfxText(rawText)
                     } else {
-                        rawText.isNotBlank()
+                        hasUsefulText(rawText)
                     }
-                    if (!validText) null else {
-                        val b = paired.textBox
-                        val pb = paired.parentBubble
-                        val ocrConf = computeOcrConfidence(rawText, b.confidence, usedRetryPass)
-                        OcrTextBlock(
-                            id = id,
-                            textBox2d = listOf(b.ymin, b.xmin, b.ymax, b.xmax),
-                            parentBubbleBox2d = pb?.let { listOf(it.ymin, it.xmin, it.ymax, it.xmax) },
-                            originalText = rawText,
-                            textType = paired.textType,
-                            isVertical = paired.isVertical,
-                            confidence = b.confidence,
-                            detectedScriptHint = resolvedScript.code,
-                            ocrConfidence = ocrConf
-                        )
-                    }
+                    if (!validText) return@async null
+
+                    val pb = paired.parentBubble
+                    OcrTextBlock(
+                        id = id,
+                        textBox2d = listOf(b.ymin, b.xmin, b.ymax, b.xmax),
+                        parentBubbleBox2d = pb?.let { listOf(it.ymin, it.xmin, it.ymax, it.xmax) },
+                        originalText = rawText,
+                        textType = resolvedType,
+                        isVertical = isVert,
+                        confidence = b.confidence,
+                        detectedScriptHint = resolvedScript.code,
+                        ocrConfidence = computeOcrConfidence(rawText, b.confidence, usedRetryPass)
+                    )
                 }
             }.awaitAll().filterNotNull()
         }
 
+        // Supplemental offline pass: catch tiny breath/moan bubbles, floating notes, and outlined brush SFX missed by ONNX
+        val existingZones = orderedRegions.flatMap { reg ->
+            listOfNotNull(reg.textBox, reg.parentBubble)
+        }
+        val supplemental = discoverSupplementalBlocks(
+            pageBitmap = pageBitmap,
+            recognizer = recognizer,
+            resolvedScript = resolvedScript,
+            existingBoxes = existingZones,
+            sfxMode = sfxMode,
+            startId = primaryBlocks.size + 1
+        )
+
+        val mergedBlocks = (primaryBlocks + supplemental).mapIndexed { index, block ->
+            block.copy(id = index + 1)
+        }
+
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         OcrBatchResult(
-            blocks = ocrBlocks,
+            blocks = mergedBlocks,
             detectedScriptHint = resolvedScript.code,
             elapsedMs = elapsedMs
         )
+    }
+
+    private suspend fun retryCropWithContrastAndSibling(
+        crop: Bitmap,
+        isVertical: Boolean,
+        primaryScript: ScriptKind,
+        sourceLanguage: SourceLanguage,
+        currentText: String
+    ): Pair<String, Boolean> {
+        var bestText = currentText
+        var bestScore = cjkReadabilityScore(currentText)
+        val primaryRec = recognizerForScript(primaryScript)
+
+        // 1. Inverted grayscale pass (fixes white text inside black banners like chapter titles)
+        val inverted = createInvertedBitmap(crop)
+        val invText = recognizeSingleCrop(primaryRec, inverted, isVertical)
+        val invScore = cjkReadabilityScore(invText)
+        if (invScore > bestScore) {
+            bestText = invText
+            bestScore = invScore
+        }
+
+        // 2. High-contrast monochrome binarization (fixes stylized outlined lettering over screentones)
+        val highContrast = createHighContrastSfxBitmap(crop)
+        val hcText = recognizeSingleCrop(primaryRec, highContrast, isVertical)
+        if (cjkReadabilityScore(hcText) > bestScore) {
+            bestText = hcText
+            bestScore = cjkReadabilityScore(hcText)
+        }
+
+        // 3. In AUTO mode, try sibling CJK recognizer (JP <-> ZH) on crop & inverted crop for mixed pages
+        if (sourceLanguage == SourceLanguage.AUTO && (bestScore < 2 || (!containsJapaneseKana(bestText) && !containsHangul(bestText)))) {
+            val siblingRec = when (primaryScript) {
+                ScriptKind.JP -> chineseRecognizer
+                ScriptKind.ZH -> japaneseRecognizer
+                ScriptKind.KR -> null
+            }
+            if (siblingRec != null) {
+                val sibText = recognizeSingleCrop(siblingRec, crop, isVertical)
+                if (cjkReadabilityScore(sibText) > bestScore) {
+                    bestText = sibText
+                    bestScore = cjkReadabilityScore(sibText)
+                }
+                val sibInv = recognizeSingleCrop(siblingRec, inverted, isVertical)
+                if (cjkReadabilityScore(sibInv) > bestScore) {
+                    bestText = sibInv
+                    bestScore = cjkReadabilityScore(sibInv)
+                }
+            }
+        }
+
+        if (inverted !== crop) inverted.recycle()
+        if (highContrast !== crop) highContrast.recycle()
+        return bestText to (bestText != currentText && hasUsefulText(bestText))
+    }
+
+    private suspend fun discoverSupplementalBlocks(
+        pageBitmap: Bitmap,
+        recognizer: TextRecognizer,
+        resolvedScript: ScriptKind,
+        existingBoxes: List<RawDetectorBox>,
+        sfxMode: SfxTranslationMode,
+        startId: Int
+    ): List<OcrTextBlock> {
+        val w = pageBitmap.width
+        val h = pageBitmap.height
+        if (w < 120 || h < 120) return emptyList()
+
+        // Scan overlapping top/bottom slices (and whole frame when small) at native resolution
+        val sliceDefs = if (h > 700) {
+            val sh = (h * 0.58f).roundToInt().coerceAtLeast(1)
+            listOf(0 to sh, (h - sh).coerceAtLeast(0) to sh)
+        } else {
+            listOf(0 to h)
+        }
+
+        val rawCandidates = mutableListOf<SupplementalBlockCandidate>()
+        for ((yOff, sliceH) in sliceDefs) {
+            val sliceBmp = if (yOff == 0 && sliceH == h) {
+                pageBitmap
+            } else {
+                Bitmap.createBitmap(pageBitmap, 0, yOff, w, sliceH)
+            }
+            scanSliceForSupplementalBlocks(recognizer, sliceBmp, yOff, w, h, confidence = 0.40f, out = rawCandidates)
+            if (sfxMode != SfxTranslationMode.OFF && sliceBmp.width * sliceBmp.height <= 2_500_000) {
+                val invSlice = createInvertedBitmap(sliceBmp)
+                scanSliceForSupplementalBlocks(recognizer, invSlice, yOff, w, h, confidence = 0.34f, out = rawCandidates)
+                invSlice.recycle()
+            }
+            if (sliceBmp !== pageBitmap) sliceBmp.recycle()
+        }
+
+        val accepted = filterSupplementalCandidates(rawCandidates, existingBoxes)
+        var nextId = startId
+        return accepted.mapNotNull { cand ->
+            val type = SfxOnomatopoeiaLexicon.classifyFreeTextType(cand.text, cand.box.area)
+            if (sfxMode == SfxTranslationMode.OFF && type == TextType.SFX) return@mapNotNull null
+            if (type == TextType.SFX && !SfxOnomatopoeiaLexicon.isPlausibleSfxText(cand.text)) return@mapNotNull null
+            val b = cand.box
+            val isVert = b.height > b.width * 1.15f
+            OcrTextBlock(
+                id = nextId++,
+                textBox2d = listOf(b.ymin, b.xmin, b.ymax, b.xmax),
+                parentBubbleBox2d = null,
+                originalText = cand.text,
+                textType = type,
+                isVertical = isVert,
+                confidence = b.confidence,
+                detectedScriptHint = resolvedScript.code,
+                ocrConfidence = computeOcrConfidence(cand.text, b.confidence, usedRetryPass = false)
+            )
+        }
+    }
+
+    private suspend fun scanSliceForSupplementalBlocks(
+        recognizer: TextRecognizer,
+        sliceBmp: Bitmap,
+        yOff: Int,
+        pageW: Int,
+        pageH: Int,
+        confidence: Float,
+        out: MutableList<SupplementalBlockCandidate>
+    ) {
+        val textRes = runCatching {
+            ocrSemaphore.withPermit {
+                recognizer.process(InputImage.fromBitmap(sliceBmp, 0)).await()
+            }
+        }.getOrNull() ?: return
+
+        textRes.textBlocks.forEach { block ->
+            val rect = block.boundingBox ?: return@forEach
+            val cleanText = block.lines.joinToString("") { it.text.trim() }.trim()
+            if (cleanText.isBlank()) return@forEach
+
+            val nxmin = ((rect.left.toFloat() / pageW) * 1000f).roundToInt().coerceIn(0, 995)
+            val nxmax = ((rect.right.toFloat() / pageW) * 1000f).roundToInt().coerceIn(nxmin + 1, 1000)
+            val nymin = (((yOff + rect.top).toFloat() / pageH) * 1000f).roundToInt().coerceIn(0, 995)
+            val nymax = (((yOff + rect.bottom).toFloat() / pageH) * 1000f).roundToInt().coerceIn(nymin + 1, 1000)
+
+            out += SupplementalBlockCandidate(
+                text = cleanText,
+                box = RawDetectorBox(
+                    classId = ReadingOrderSorter.CLASS_TEXT_FREE,
+                    confidence = confidence,
+                    ymin = nymin,
+                    xmin = nxmin,
+                    ymax = nymax,
+                    xmax = nxmax
+                )
+            )
+        }
+    }
+
+    private fun needsRetryOcr(rawText: String, box: RawDetectorBox): Boolean {
+        if (rawText.isBlank()) return true
+        if (!hasUsefulText(rawText)) return true
+        // Large banners/blocks reading only 1 noisy character almost always failed on dark/outlined inversion
+        val cjkLen = rawText.count { !it.isWhitespace() }
+        return box.area >= 8000 && cjkLen <= 1
+    }
+
+    private fun recognizerForScript(script: ScriptKind): TextRecognizer = when (script) {
+        ScriptKind.JP -> japaneseRecognizer
+        ScriptKind.KR -> koreanRecognizer
+        ScriptKind.ZH -> chineseRecognizer
     }
 
     suspend fun recognizeManualCrop(
@@ -154,29 +364,24 @@ class MlKitCjkOcrEngine {
         )
         val crop = extractPaddedCrop(pageBitmap, box)
         val isVert = (box.ymax - box.ymin) > (box.xmax - box.xmin) * 1.15f
-        val (recognizer, precomputed) = when (sourceLanguage) {
-            SourceLanguage.JAPANESE -> japaneseRecognizer to null
-            SourceLanguage.KOREAN -> koreanRecognizer to null
-            SourceLanguage.CHINESE -> chineseRecognizer to null
+        val (script, precomputed) = when (sourceLanguage) {
+            SourceLanguage.JAPANESE -> ScriptKind.JP to null
+            SourceLanguage.KOREAN -> ScriptKind.KR to null
+            SourceLanguage.CHINESE -> ScriptKind.ZH to null
             SourceLanguage.AUTO -> {
                 val probe = detectDominantScript(listOf(Triple(1, PairedTextRegion(box, null, TextType.DIALOGUE, isVert), crop)))
-                val rec = when (probe.script) {
-                    ScriptKind.JP -> japaneseRecognizer
-                    ScriptKind.KR -> koreanRecognizer
-                    ScriptKind.ZH -> chineseRecognizer
-                }
-                rec to probe.reusableText
+                probe.script to probe.reusableText
             }
         }
+        val recognizer = recognizerForScript(script)
         var text = if (precomputed != null) {
             formatOrderedText(precomputed, isVert)
         } else {
             recognizeSingleCrop(recognizer, crop, isVert)
         }
-        if (text.isBlank()) {
-            val enhanced = createHighContrastSfxBitmap(crop)
-            text = recognizeSingleCrop(recognizer, enhanced, isVert)
-            if (enhanced !== crop) enhanced.recycle()
+        if (needsRetryOcr(text, box)) {
+            val (retryText, retried) = retryCropWithContrastAndSibling(crop, isVert, script, sourceLanguage, text)
+            if (retried) text = retryText
         }
         if (crop !== pageBitmap) crop.recycle()
         text
@@ -184,7 +389,7 @@ class MlKitCjkOcrEngine {
 
     private fun computeOcrConfidence(text: String, detectorConfidence: Float, usedRetryPass: Boolean): Float {
         var score = detectorConfidence.coerceIn(0.25f, 1.0f)
-        if (usedRetryPass) score *= 0.72f
+        if (usedRetryPass) score *= 0.80f
         if (text.trim().length <= 1) score *= 0.65f
         return score.coerceIn(0.15f, 1.0f)
     }
@@ -198,43 +403,55 @@ class MlKitCjkOcrEngine {
     private suspend fun detectDominantScript(
         crops: List<Triple<Int, PairedTextRegion, Bitmap>>
     ): ProbeScriptResult {
-        // Probe the largest text crop using JP + KR first (covers Kana, Kanji, and Hangul)
-        val probeItem = crops.maxByOrNull { it.second.textBox.area }
-            ?: return ProbeScriptResult(ScriptKind.JP, -1, null)
-        val probeId = probeItem.first
-        val probeBitmap = probeItem.third
+        if (crops.isEmpty()) return ProbeScriptResult(ScriptKind.JP, -1, null)
+        // Inspect up to top 2 distinct largest crops so one Chinese scan bubble doesn't hide Japanese Kana elsewhere
+        val rankedCrops = crops.sortedByDescending { it.second.textBox.area }.take(2)
+        var firstJpRes: Text? = null
+        var firstJpText = ""
+        var firstProbeId = -1
 
-        val jpRes = runCatching {
-            ocrSemaphore.withPermit {
-                japaneseRecognizer.process(InputImage.fromBitmap(probeBitmap, 0)).await()
+        for ((idx, item) in rankedCrops.withIndex()) {
+            val probeId = item.first
+            val probeBitmap = item.third
+            val jpRes = runCatching {
+                ocrSemaphore.withPermit {
+                    japaneseRecognizer.process(InputImage.fromBitmap(probeBitmap, 0)).await()
+                }
+            }.getOrNull()
+            val jpText = jpRes?.text.orEmpty()
+            if (idx == 0) {
+                firstJpRes = jpRes
+                firstJpText = jpText
+                firstProbeId = probeId
             }
-        }.getOrNull()
-        val jpText = jpRes?.text.orEmpty()
-        if (containsJapaneseKana(jpText)) return ProbeScriptResult(ScriptKind.JP, probeId, jpRes)
-
-        val krRes = runCatching {
-            ocrSemaphore.withPermit {
-                koreanRecognizer.process(InputImage.fromBitmap(probeBitmap, 0)).await()
+            if (containsJapaneseKana(jpText)) {
+                return ProbeScriptResult(ScriptKind.JP, probeId, jpRes)
             }
-        }.getOrNull()
-        val krText = krRes?.text.orEmpty()
-        if (containsHangul(krText)) return ProbeScriptResult(ScriptKind.KR, probeId, krRes)
 
-        // Check Chinese if pure Hanzi/Latin without Kana or Hangul
+            val krRes = runCatching {
+                ocrSemaphore.withPermit {
+                    koreanRecognizer.process(InputImage.fromBitmap(probeBitmap, 0)).await()
+                }
+            }.getOrNull()
+            val krText = krRes?.text.orEmpty()
+            if (containsHangul(krText)) {
+                return ProbeScriptResult(ScriptKind.KR, probeId, krRes)
+            }
+        }
+
+        val primaryBitmap = rankedCrops.first().third
         val zhRes = runCatching {
             ocrSemaphore.withPermit {
-                chineseRecognizer.process(InputImage.fromBitmap(probeBitmap, 0)).await()
+                chineseRecognizer.process(InputImage.fromBitmap(primaryBitmap, 0)).await()
             }
         }.getOrNull()
         val zhText = zhRes?.text.orEmpty()
 
-        // If vertical text is prominent across crops, lean JP unless pure Chinese characters strongly win
         val hasVerticalCrops = crops.any { it.second.isVertical }
         return when {
-            zhText.length > jpText.length && !hasVerticalCrops -> ProbeScriptResult(ScriptKind.ZH, probeId, zhRes)
-            jpText.isNotBlank() -> ProbeScriptResult(ScriptKind.JP, probeId, jpRes)
-            zhText.isNotBlank() -> ProbeScriptResult(ScriptKind.ZH, probeId, zhRes)
-            krText.isNotBlank() -> ProbeScriptResult(ScriptKind.KR, probeId, krRes)
+            zhText.length > firstJpText.length && !hasVerticalCrops -> ProbeScriptResult(ScriptKind.ZH, firstProbeId, zhRes)
+            firstJpText.isNotBlank() -> ProbeScriptResult(ScriptKind.JP, firstProbeId, firstJpRes)
+            zhText.isNotBlank() -> ProbeScriptResult(ScriptKind.ZH, firstProbeId, zhRes)
             else -> ProbeScriptResult(ScriptKind.JP, -1, null)
         }
     }
@@ -255,7 +472,6 @@ class MlKitCjkOcrEngine {
     private fun formatOrderedText(result: Text, isVertical: Boolean): String {
         if (result.textBlocks.isEmpty()) return ""
 
-        // For vertical manga bubbles, sort text blocks right-to-left by boundingBox centerX
         val orderedBlocks = if (isVertical) {
             result.textBlocks.sortedWith(
                 compareByDescending<Text.TextBlock> { it.boundingBox?.centerX() ?: 0 }
@@ -280,14 +496,14 @@ class MlKitCjkOcrEngine {
     }
 
     /**
-     * Crops each text box with margin padding directly into a single border-padded bitmap
-     * ensuring minimum 112px side length so ML Kit handles tiny text and vertical furigana reliably.
+     * Crops each text box with bounded padding (6..16px) and upscales tiny regions to >=112px
+     * so wide banners don't drag distant sky/artwork into the OCR crop margin.
      */
     private fun extractPaddedCrop(source: Bitmap, box: RawDetectorBox): Bitmap {
         val w = source.width
         val h = source.height
-        val padX = ((box.xmax - box.xmin) / 1000f * w * 0.10f).roundToInt().coerceAtLeast(8)
-        val padY = ((box.ymax - box.ymin) / 1000f * h * 0.10f).roundToInt().coerceAtLeast(8)
+        val padX = ((box.xmax - box.xmin) / 1000f * w * 0.04f).roundToInt().coerceIn(6, 16)
+        val padY = ((box.ymax - box.ymin) / 1000f * h * 0.04f).roundToInt().coerceIn(6, 16)
 
         val left = ((box.xmin / 1000f) * w).roundToInt().minus(padX).coerceIn(0, max(0, w - 2))
         val top = ((box.ymin / 1000f) * h).roundToInt().minus(padY).coerceIn(0, max(0, h - 2))
@@ -305,11 +521,10 @@ class MlKitCjkOcrEngine {
         val scaledW = (cropW * scale).roundToInt().coerceAtLeast(cropW)
         val scaledH = (cropH * scale).roundToInt().coerceAtLeast(cropH)
 
-        val borderPad = 16
+        val borderPad = 14
         val padded = Bitmap.createBitmap(scaledW + borderPad * 2, scaledH + borderPad * 2, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(padded)
-        // Fill border with sampled edge pixel tone to avoid confusing black/white comic margins
-        canvas.drawColor(sampleCornerLuminanceColor(source, left, top))
+        canvas.drawColor(sampleBorderMedianColor(source, left, top, right, bottom))
         canvas.drawBitmap(
             source,
             Rect(left, top, right, bottom),
@@ -319,15 +534,48 @@ class MlKitCjkOcrEngine {
         return padded
     }
 
-    private fun sampleCornerLuminanceColor(bmp: Bitmap, x: Int, y: Int): Int {
-        val c1 = bmp.getPixel(x.coerceIn(0, bmp.width - 1), y.coerceIn(0, bmp.height - 1))
-        val lum = 0.299 * Color.red(c1) + 0.587 * Color.green(c1) + 0.114 * Color.blue(c1)
-        return if (lum > 140) Color.WHITE else Color.BLACK
+    private fun sampleBorderMedianColor(bmp: Bitmap, left: Int, top: Int, right: Int, bottom: Int): Int {
+        val sx1 = left.coerceIn(0, bmp.width - 1)
+        val sx2 = (right - 1).coerceIn(0, bmp.width - 1)
+        val sy1 = top.coerceIn(0, bmp.height - 1)
+        val sy2 = (bottom - 1).coerceIn(0, bmp.height - 1)
+        val mx = ((sx1 + sx2) / 2).coerceIn(0, bmp.width - 1)
+        val my = ((sy1 + sy2) / 2).coerceIn(0, bmp.height - 1)
+        val samples = intArrayOf(
+            bmp.getPixel(sx1, sy1),
+            bmp.getPixel(mx, sy1),
+            bmp.getPixel(sx2, sy1),
+            bmp.getPixel(sx1, my),
+            bmp.getPixel(sx2, my),
+            bmp.getPixel(sx1, sy2),
+            bmp.getPixel(mx, sy2),
+            bmp.getPixel(sx2, sy2)
+        )
+        var darkCount = 0
+        for (c in samples) {
+            val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+            if (lum < 128.0) darkCount++
+        }
+        return if (darkCount > samples.size / 2) Color.BLACK else Color.WHITE
+    }
+
+    private fun createInvertedBitmap(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val lum = (((p ushr 16) and 0xFF) * 30 + ((p ushr 8) and 0xFF) * 59 + (p and 0xFF) * 11) / 100
+            val inv = (255 - lum).coerceIn(0, 255)
+            pixels[i] = (0xFF shl 24) or (inv shl 16) or (inv shl 8) or inv
+        }
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     /**
-     * Stretches contrast into sharp monochrome black-on-white strokes so ML Kit reads stylized,
-     * outlined, or halftone-textured Japanese SFX lettering far more reliably.
+     * Stretches contrast into sharp monochrome black-on-white strokes using majority background polarity
+     * instead of a single corner pixel so dark banners and outlined SFX binarize reliably.
      */
     private fun createHighContrastSfxBitmap(src: Bitmap): Bitmap {
         val w = src.width
@@ -336,16 +584,17 @@ class MlKitCjkOcrEngine {
         src.getPixels(pixels, 0, w, 0, 0, w, h)
         var minLum = 255
         var maxLum = 0
-        for (p in pixels) {
+        var darkSamples = 0
+        var brightSamples = 0
+        for (i in pixels.indices step 2) {
+            val p = pixels[i]
             val lum = (((p ushr 16) and 0xFF) * 30 + ((p ushr 8) and 0xFF) * 59 + (p and 0xFF) * 11) / 100
             if (lum < minLum) minLum = lum
             if (lum > maxLum) maxLum = lum
+            if (lum < 128) darkSamples++ else brightSamples++
         }
         val range = (maxLum - minLum).coerceAtLeast(1)
-        val mid = minLum + range * 0.48f
-        val p0 = pixels[0]
-        val cornerLum = (((p0 ushr 16) and 0xFF) * 30 + ((p0 ushr 8) and 0xFF) * 59 + (p0 and 0xFF) * 11) / 100f
-        val invert = cornerLum < mid
+        val invert = darkSamples > brightSamples
 
         for (i in pixels.indices) {
             val p = pixels[i]
@@ -377,5 +626,74 @@ class MlKitCjkOcrEngine {
 
     companion object {
         private val WHITESPACE_REGEX = Regex("\\s+")
+
+        internal fun hasUsefulText(raw: String): Boolean {
+            val cleaned = raw.trim()
+            if (cleaned.isEmpty()) return false
+            return cleaned.any { it.isLetterOrDigit() || SfxOnomatopoeiaLexicon.hasCjkScriptGlyph(it.toString()) }
+        }
+
+        internal fun cjkReadabilityScore(raw: String): Int {
+            val cleaned = raw.trim()
+            if (cleaned.isEmpty()) return 0
+            var score = 0
+            for (ch in cleaned) {
+                score += when {
+                    ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' || ch in '\uAC00'..'\uD7AF' -> 3
+                    ch.isLetter() -> 1
+                    else -> 0
+                }
+            }
+            return score
+        }
+
+        /**
+         * Filters ML Kit supplemental text blocks so only genuine missed CJK regions outside
+         * existing ONNX boxes are added, ignoring background English labels or overlapping duplicates.
+         */
+        internal fun filterSupplementalCandidates(
+            candidates: List<SupplementalBlockCandidate>,
+            existingBoxes: List<RawDetectorBox>
+        ): List<SupplementalBlockCandidate> {
+            val kept = mutableListOf<SupplementalBlockCandidate>()
+            for (cand in candidates.sortedByDescending { it.box.confidence }) {
+                val b = cand.box
+                if (!SfxOnomatopoeiaLexicon.hasCjkScriptGlyph(cand.text)) continue
+                if (b.width < 12 || b.height < 12 || b.area < 240) continue
+                if (b.width > 750 && b.height > 450) continue
+
+                val overlapsExisting = existingBoxes.any { ex ->
+                    ReadingOrderSorter.computeIoU(ex, b) > 0.16f ||
+                        isCenterInside(b, ex) ||
+                        boxContainment(b, ex) >= 0.45f ||
+                        boxContainment(ex, b) >= 0.55f
+                }
+                if (overlapsExisting) continue
+
+                val duplicatesKept = kept.any { prev ->
+                    ReadingOrderSorter.computeIoU(prev.box, b) > 0.32f ||
+                        isCenterInside(b, prev.box) ||
+                        boxContainment(b, prev.box) >= 0.50f
+                }
+                if (!duplicatesKept) {
+                    kept += cand
+                }
+            }
+            return kept
+        }
+
+        private fun isCenterInside(inner: RawDetectorBox, outer: RawDetectorBox): Boolean =
+            inner.centerX >= outer.xmin && inner.centerX <= outer.xmax &&
+                inner.centerY >= outer.ymin && inner.centerY <= outer.ymax
+
+        private fun boxContainment(inner: RawDetectorBox, outer: RawDetectorBox): Float {
+            val ix1 = max(inner.xmin, outer.xmin)
+            val iy1 = max(inner.ymin, outer.ymin)
+            val ix2 = min(inner.xmax, outer.xmax)
+            val iy2 = min(inner.ymax, outer.ymax)
+            val iw = (ix2 - ix1).coerceAtLeast(0)
+            val ih = (iy2 - iy1).coerceAtLeast(0)
+            return (iw * ih).toFloat() / inner.area.coerceAtLeast(1)
+        }
     }
 }

@@ -38,6 +38,9 @@
                 align-items: center !important;
                 gap: 6px !important;
                 width: 100% !important;
+                max-width: 100% !important;
+                overflow-x: hidden !important;
+                box-sizing: border-box !important;
                 padding: 4px 0 24px 0 !important;
             }
             #${ROOT_ID}.layout-horizontal-ltr,
@@ -63,6 +66,7 @@
             #${ROOT_ID} .manga-smart-slot {
                 position: relative;
                 display: flex;
+                flex-direction: column;
                 align-items: center;
                 justify-content: center;
                 background: #14161a;
@@ -277,22 +281,56 @@
         const myEpoch = (state.streamEpoch = (state.streamEpoch || 0) + 1);
         const targetPageUrl = location.href.split("#")[0];
 
+        function triggerNextSlot(slot, nextIndex) {
+            if (!slot || slot.dataset.nextTriggered === "1") return;
+            slot.dataset.nextTriggered = "1";
+            loadSlot(nextIndex, 0);
+        }
+
         function loadSlot(index, retries) {
             if (!state.enabled || myEpoch !== state.streamEpoch || location.href.split("#")[0] !== targetPageUrl) return;
             if (!document.getElementById(ROOT_ID) || index >= slots.length) return;
             const slot = slots[index];
+            if (!slot) return;
+
+            // Strict one-shot guard per slot: never spawn duplicate <img> nodes if already loaded/translated/failed
+            if (slot.dataset.slotLoaded === "1" || slot.dataset.slotFailed === "1" || slot.querySelector("img.loaded")) {
+                triggerNextSlot(slot, index + 1);
+                return;
+            }
+            if (retries === 0 && slot.dataset.loadStarted === "1") {
+                return;
+            }
+            slot.dataset.loadStarted = "1";
+
             const baseUrl = slot.dataset.src.replace(/\.[^.]+$/, "");
             const originalExt = slot.dataset.src.split(".").pop();
             const tryOrder = [originalExt, ...FORMAT_FALLBACKS.filter((f) => f !== originalExt)];
             const attemptUrl = baseUrl + "." + tryOrder[retries % tryOrder.length];
 
             const img = new Image();
-            img.src = attemptUrl;
 
             img.onload = function () {
+                img.onload = null;
+                img.onerror = null;
                 if (!document.getElementById(ROOT_ID) || myEpoch !== state.streamEpoch) return;
+                if (img.dataset.mangaTranslated === "1" || (img.src && img.src.indexOf("data:") === 0)) {
+                    triggerNextSlot(slot, index + 1);
+                    return;
+                }
+                if (slot.dataset.slotLoaded === "1") {
+                    triggerNextSlot(slot, index + 1);
+                    return;
+                }
+                slot.dataset.slotLoaded = "1";
                 const badge = slot.querySelector(".manga-smart-badge");
                 if (badge) badge.remove();
+                // Clean up any stray untranslated duplicate images inside this slot
+                slot.querySelectorAll("img").forEach((existingImg) => {
+                    if (existingImg !== img && existingImg.dataset.mangaTranslated !== "1") {
+                        existingImg.remove();
+                    }
+                });
                 slot.appendChild(img);
                 img.classList.add("loaded");
                 slot.classList.add("done");
@@ -302,23 +340,32 @@
                         if (window.mangaRescan) window.mangaRescan();
                     }, 120);
                 }
-                loadSlot(index + 1, 0);
+                triggerNextSlot(slot, index + 1);
             };
 
             img.onerror = function () {
+                img.onload = null;
+                img.onerror = null;
                 if (myEpoch !== state.streamEpoch) return;
+                if (img.dataset.mangaTranslated === "1" || slot.dataset.slotLoaded === "1") {
+                    triggerNextSlot(slot, index + 1);
+                    return;
+                }
                 const totalTries = FORMAT_FALLBACKS.length * 3;
                 if (retries < totalTries) {
                     setTimeout(function () { loadSlot(index, retries + 1); }, 1000);
                 } else {
+                    slot.dataset.slotFailed = "1";
                     slot.style.background = "#2a0a0a";
                     slot.style.minHeight = "64px";
                     const badge = slot.querySelector(".manga-smart-badge");
                     if (badge) badge.textContent = "Page " + (index + 1) + " failed to load";
                     slot.classList.add("done");
-                    loadSlot(index + 1, 0);
+                    triggerNextSlot(slot, index + 1);
                 }
             };
+
+            img.src = attemptUrl;
         }
 
         loadSlot(0, 0);

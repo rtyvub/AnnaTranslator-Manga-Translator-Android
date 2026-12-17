@@ -243,6 +243,9 @@ fun HistoryScreen(
                         showOriginal = showOriginalThumbs,
                         renderVersion = renderVersion,
                         onOpenReader = { onOpenGroupReader(selectedGroup, pageIdx) },
+                        onOpenWebSource = entity.sourceUrl.takeIf { it.startsWith("http") }?.let { url ->
+                            { onContinueWebChapter(url) }
+                        },
                         onOpenEditor = { onOpenEditor(entity) },
                         onExport = { onExport(entity) },
                         onShare = { onShare(entity) },
@@ -304,6 +307,9 @@ fun HistoryScreen(
                         showOriginal = showOriginalThumbs,
                         renderVersion = renderVersion,
                         onOpenReader = { onOpenGroupReader(parentGroup, pageIdx) },
+                        onOpenWebSource = entity.sourceUrl.takeIf { it.startsWith("http") }?.let { url ->
+                            { onContinueWebChapter(url) }
+                        },
                         onOpenEditor = { onOpenEditor(entity) },
                         onExport = { onExport(entity) },
                         onShare = { onShare(entity) },
@@ -472,6 +478,7 @@ private fun LibraryPageTile(
     showOriginal: Boolean,
     renderVersion: Int,
     onOpenReader: () -> Unit,
+    onOpenWebSource: (() -> Unit)? = null,
     onOpenEditor: () -> Unit,
     onExport: () -> Unit,
     onShare: () -> Unit,
@@ -538,16 +545,21 @@ private fun LibraryPageTile(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = onOpenEditor, modifier = Modifier.size(30.dp)) {
+                    if (onOpenWebSource != null) {
+                        IconButton(onClick = onOpenWebSource, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Default.OpenInBrowser, contentDescription = "Open Source Page", modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    IconButton(onClick = onOpenEditor, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.Edit, contentDescription = "Edit Bubbles", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onExport, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onExport, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.SaveAlt, contentDescription = "Save PNG", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onShare, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onShare, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.Share, contentDescription = "Share PNG", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = "Delete",
@@ -685,6 +697,7 @@ private fun FullScreenLibraryReaderModal(
             }
 
             if (hudVisible) {
+                val pageSourceUrl = activePage.sourceUrl.takeIf { it.startsWith("http") } ?: session.webUrl
                 TopAppBar(
                     title = {
                         Column {
@@ -720,9 +733,9 @@ private fun FullScreenLibraryReaderModal(
                                 tint = Color.White
                             )
                         }
-                        session.webUrl?.let { url ->
+                        pageSourceUrl?.let { url ->
                             IconButton(onClick = { onContinueWebChapter(url) }) {
-                                Icon(Icons.Default.OpenInBrowser, contentDescription = "Open Chapter URL", tint = Color.White)
+                                Icon(Icons.Default.OpenInBrowser, contentDescription = "Open Source Page", tint = Color.White)
                             }
                         }
                     },
@@ -744,19 +757,40 @@ private fun FullScreenLibraryReaderModal(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        TextButton(onClick = onToggleOriginal) {
-                            Icon(
-                                Icons.Default.Compare,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (session.showOriginal) "Translated" else "Original",
-                                color = Color.White,
-                                fontSize = 12.sp
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            TextButton(onClick = onToggleOriginal) {
+                                Icon(
+                                    Icons.Default.Compare,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (session.showOriginal) "Translated" else "Original",
+                                    color = Color.White,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            pageSourceUrl?.let { url ->
+                                TextButton(onClick = { onContinueWebChapter(url) }) {
+                                    Icon(
+                                        Icons.Default.OpenInBrowser,
+                                        contentDescription = null,
+                                        tint = Color(0xFF93C5FD),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Open Source",
+                                        color = Color(0xFF93C5FD),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
                         }
 
                         Row {

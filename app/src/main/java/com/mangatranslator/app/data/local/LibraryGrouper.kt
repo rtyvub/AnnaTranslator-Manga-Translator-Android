@@ -64,20 +64,126 @@ object LibraryGrouper {
         entries: List<TranslationHistoryEntity>,
         representative: TranslationHistoryEntity
     ): String {
-        if (representative.sessionGroup.isNotBlank()) {
-            val clean = representative.sessionGroup.substringAfter(":", representative.sessionGroup)
-            if (clean.isNotBlank()) return stripTrailingPageNumber(clean)
+        val rawGroup = representative.sessionGroup.trim()
+        val cleanPageTitle = stripTrailingPageNumber(representative.pageTitle.trim())
+            .takeIf { isCleanReadableTitle(it) }
+
+        if (rawGroup.startsWith("web:")) {
+            if (cleanPageTitle != null &&
+                !cleanPageTitle.equals("Web Comic", ignoreCase = true) &&
+                !cleanPageTitle.equals("Comic Page", ignoreCase = true)
+            ) {
+                return cleanPageTitle
+            }
+            val withoutPrefix = rawGroup.removePrefix("web:")
+            val host = withoutPrefix.substringBefore(":").removePrefix("www.").trim()
+            val urlPart = withoutPrefix.substringAfter(":", "").trim()
+            val slugTitle = extractReadableSlugFromUrl(urlPart)
+            return when {
+                host.isNotBlank() && slugTitle.isNotBlank() -> "$host · $slugTitle"
+                slugTitle.isNotBlank() -> slugTitle
+                host.isNotBlank() -> host
+                else -> "Web Chapter"
+            }
         }
-        val baseTitle = stripTrailingPageNumber(representative.pageTitle)
-        if (representative.sourceUrl.startsWith("http")) {
-            val hostOrPath = baseTitle.ifBlank { representative.sourceUrl }
-            return hostOrPath
+
+        if (rawGroup.startsWith("doc:")) {
+            val docTitle = rawGroup.removePrefix("doc:").substringAfter(":", "").trim()
+            if (isCleanReadableTitle(docTitle)) return stripTrailingPageNumber(docTitle)
+            if (cleanPageTitle != null) return cleanPageTitle
+            return "Comic Document"
         }
-        return if (entries.size > 1 && baseTitle in listOf("Imported Comic Page", "Pasted Comic Image", "Local Comic Page")) {
-            "Imported Pages"
-        } else {
-            baseTitle.ifBlank { "Manga Collection" }
+
+        if (rawGroup.startsWith("local:")) {
+            val localTitle = rawGroup.removePrefix("local:").trim()
+            if (entries.size > 1 && cleanPageTitle in listOf("Imported Comic Page", "Pasted Comic Image", "Local Comic Page")) {
+                return "Imported Pages"
+            }
+            if (cleanPageTitle != null) return cleanPageTitle
+            if (isCleanReadableTitle(localTitle) && !localTitle.equals("Imported", ignoreCase = true)) {
+                return stripTrailingPageNumber(localTitle)
+            }
+            return "Imported Comic"
         }
+
+        if (rawGroup.isNotBlank()) {
+            val clean = rawGroup.substringAfterLast(":", rawGroup).trim()
+            if (isCleanReadableTitle(clean)) return stripTrailingPageNumber(clean)
+        }
+        return cleanPageTitle ?: "Comic Page"
+    }
+
+    /**
+     * Returns only organized collections with clean readable titles for Home "Continue Reading",
+     * excluding unorganized gallery index URLs, raw URL strings, and single loose image captures.
+     */
+    fun selectContinueReadingGroups(
+        groups: List<LibrarySeriesGroup>,
+        limit: Int = 2
+    ): List<LibrarySeriesGroup> {
+        return groups.filter { group ->
+            if (!isCleanReadableTitle(group.title)) return@filter false
+            val isDoc = group.groupKey.startsWith("session:doc:") || group.groupKey.startsWith("doc:")
+            val webUrl = group.webUrl
+            if (webUrl != null) {
+                if (isUnorganizedGalleryUrl(webUrl) && group.pages.size < 2) return@filter false
+                group.pages.size >= 2 || isReadableChapterUrl(webUrl)
+            } else {
+                isDoc || group.pages.size >= 2
+            }
+        }.take(limit)
+    }
+
+    private fun isCleanReadableTitle(title: String): Boolean {
+        if (title.isBlank()) return false
+        val lower = title.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return false
+        if ("://" in title || title.startsWith("web:") || title.startsWith("doc:")) return false
+        return true
+    }
+
+    private fun isUnorganizedGalleryUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("/gallery") ||
+            lower.contains("/tag/") ||
+            lower.contains("/search") ||
+            lower.contains("/artist/") ||
+            lower.contains("/parody/") ||
+            lower.contains("/character/") ||
+            lower.contains("/group/") ||
+            Regex("^https?://[^/]+/?$").matches(lower)
+    }
+
+    private fun isReadableChapterUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return !isUnorganizedGalleryUrl(lower) &&
+            (lower.contains("/chapter") ||
+                lower.contains("/ch-") ||
+                lower.contains("/read") ||
+                lower.contains("/viewer") ||
+                lower.contains("/episode") ||
+                lower.contains("/g/"))
+    }
+
+    private fun extractReadableSlugFromUrl(url: String): String {
+        if (url.isBlank()) return ""
+        val noQuery = url.substringBefore("?").substringBefore("#").trimEnd('/')
+        val path = noQuery.substringAfter("://", noQuery).substringAfter("/", "")
+        if (path.isBlank()) return ""
+        val segments = path.split('/').filter { seg ->
+            seg.isNotBlank() &&
+                seg.lowercase() !in setOf("g", "read", "reader", "comic", "manga", "webtoon", "title", "series")
+        }
+        val best = segments.lastOrNull { it.any(Char::isLetter) } ?: segments.lastOrNull().orEmpty()
+        return best.replace('-', ' ').replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(40)
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                word.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+            }
     }
 
     internal fun normalizeWebChapterUrl(rawUrl: String): String {

@@ -3,25 +3,47 @@ package com.mangatranslator.app.webview
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.mangatranslator.app.domain.model.ReadingDirectionMode
 import com.mangatranslator.app.domain.model.SmartScrollMode
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.atomic.AtomicInteger
 
 class MangaWebViewClient(
     private val context: Context,
     private val onPageStartedCallback: (url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit = { _, _, _ -> },
     private val onPageFinishedCallback: (url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit = { _, _, _ -> },
-    private val onPopupBlockedCallback: (blockedUrl: String) -> Unit = {}
+    private val onPopupBlockedCallback: (blockedUrl: String) -> Unit = {},
+    private val onPageTitleCallback: (title: String) -> Unit = {},
+    private val onBlockedCountChangedCallback: (count: Int) -> Unit = {},
+    private val onMainFrameErrorCallback: (failingUrl: String, description: String) -> Unit = { _, _ -> }
 ) : WebViewClient() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val blockedCountOnPage = AtomicInteger(0)
+
+    fun recordBlockedHit() {
+        val updated = blockedCountOnPage.incrementAndGet()
+        mainHandler.post { onBlockedCountChangedCallback(updated) }
+    }
 
     init {
         AdBlocker.initialize(context)
     }
+
+    @Volatile
+    private var docStartScriptHandler: ScriptHandler? = null
 
     @Volatile
     var adBlockEnabled: Boolean = true
@@ -49,6 +71,8 @@ class MangaWebViewClient(
     var smartScrollMode: SmartScrollMode = SmartScrollMode.AUTO
     @Volatile
     var readingDirectionMode: ReadingDirectionMode = ReadingDirectionMode.AUTO
+    @Volatile
+    private var bottomClearanceCssPx: Int = 0
 
     fun markExplicitUserNavigation(url: String, nowMs: Long = System.currentTimeMillis()) {
         val normalizedHost = runCatching { AdBlockEngine.normalizeHost(URI(url).host) }.getOrNull()
@@ -74,12 +98,39 @@ class MangaWebViewClient(
         return AdBlocker.isSameSite(targetUrl, currentPageUrl)
     }
 
-    fun updateAdBlockConfig(enabled: Boolean, strictPopups: Boolean, allowlistRaw: String) {
+    fun updateAdBlockConfig(
+        enabled: Boolean,
+        strictPopups: Boolean,
+        allowlistRaw: String,
+        webView: WebView? = null
+    ) {
+        val changed = adBlockEnabled != enabled || popupBlockStrict != strictPopups || allowlistRaw != lastAllowlistRaw
         adBlockEnabled = enabled
         popupBlockStrict = strictPopups
         if (allowlistRaw != lastAllowlistRaw) {
             lastAllowlistRaw = allowlistRaw
             allowlist = AdBlocker.parseAllowlist(allowlistRaw)
+        }
+        if (webView != null && (changed || (enabled && docStartScriptHandler == null))) {
+            attachDocumentStartGuard(webView)
+            applyAdGuardInDom(webView, currentPageUrl)
+        }
+    }
+
+    fun attachDocumentStartGuard(webView: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        docStartScriptHandler?.remove()
+        docStartScriptHandler = null
+        if (!adBlockEnabled || adGuardJs.isBlank()) return
+
+        val bootConfig = JSONObject().apply {
+            put("adBlockEnabled", true)
+            put("popupStrict", popupBlockStrict)
+            put("allowlistHosts", JSONArray(allowlist.toList()))
+        }.toString()
+        val script = "window.__mangaAdGuardBoot = $bootConfig;\n$adGuardJs"
+        runCatching {
+            docStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
         }
     }
 
@@ -114,6 +165,26 @@ class MangaWebViewClient(
         runCatching {
             context.assets.open("smart_scroll.js").bufferedReader().use { it.readText() }
         }.getOrDefault("")
+    }
+
+    fun updateBottomClearance(webView: WebView?, clearanceCssPx: Int) {
+        val normalized = clearanceCssPx.coerceIn(0, 320)
+        if (bottomClearanceCssPx == normalized && webView == null) return
+        bottomClearanceCssPx = normalized
+        if (webView != null && pageHasFinishedForCurrentUrl) {
+            applyBottomClearanceInDom(webView)
+        }
+    }
+
+    private fun applyBottomClearanceInDom(webView: WebView?) {
+        if (webView == null) return
+        val px = bottomClearanceCssPx
+        webView.post {
+            webView.evaluateJavascript(
+                "window.mangaSetBottomClearance && window.mangaSetBottomClearance($px);",
+                null
+            )
+        }
     }
 
     private fun applyAdGuardInDom(webView: WebView?, url: String?) {
@@ -186,6 +257,8 @@ class MangaWebViewClient(
         if (url != null) {
             currentPageUrl = url
             pageHasFinishedForCurrentUrl = false
+            blockedCountOnPage.set(0)
+            onBlockedCountChangedCallback(0)
             onPageStartedCallback(url, view?.canGoBack() == true, view?.canGoForward() == true)
         }
     }
@@ -246,10 +319,33 @@ class MangaWebViewClient(
         if (bridgeJs.isNotBlank()) {
             view?.evaluateJavascript(bridgeJs, null)
         }
+        applyBottomClearanceInDom(view)
         if (smartScrollEnabled && view != null) {
             applySmartScrollInDom(view)
         }
+        view?.title?.trim()?.takeIf { it.isNotBlank() }?.let { onPageTitleCallback(it) }
         url?.let { onPageFinishedCallback(it, view?.canGoBack() == true, view?.canGoForward() == true) }
+    }
+
+    override fun onReceivedError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        error: WebResourceError?
+    ) {
+        super.onReceivedError(view, request, error)
+        if (request?.isForMainFrame != true) return
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode ?: 0 else 0
+        val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            error?.description?.toString().orEmpty()
+        } else {
+            "Failed to load webpage"
+        }
+        // Ignore canceled/aborted navigations and AdBlock-blocked subresource errors
+        if (code == ERROR_UNKNOWN && (desc.contains("ERR_ABORTED", ignoreCase = true) || desc.contains("ERR_BLOCKED", ignoreCase = true))) {
+            return
+        }
+        val failingUrl = request.url?.toString().orEmpty().ifBlank { currentPageUrl.orEmpty() }
+        mainHandler.post { onMainFrameErrorCallback(failingUrl, desc.ifBlank { "Unable to reach site" }) }
     }
 
     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -257,26 +353,44 @@ class MangaWebViewClient(
         val reqUrl = request.url?.toString() ?: return super.shouldInterceptRequest(view, request)
         if (request.isForMainFrame) return super.shouldInterceptRequest(view, request)
 
+        if (!AdBlocker.engine.hasLoadedFromDisk()) {
+            AdBlocker.engine.ensureLoadedSync(context)
+        }
+
         val headers = request.requestHeaders
-        val pageUrl = headers?.get("Referer")?.takeIf { it.isNotBlank() } ?: currentPageUrl
-        val acceptHeader = headers?.get("Accept")
-        val secFetchDest = headers?.get("Sec-Fetch-Dest")
+        val pageUrl = findHeaderIgnoreCase(headers, "Referer")?.takeIf { it.isNotBlank() } ?: currentPageUrl
+        val acceptHeader = findHeaderIgnoreCase(headers, "Accept")
+        val secFetchDest = findHeaderIgnoreCase(headers, "Sec-Fetch-Dest")
 
         if (AdBlocker.shouldBlockRequest(reqUrl, pageUrl, allowlist, acceptHeader, secFetchDest, isMainFrame = false)) {
+            recordBlockedHit()
             return AdBlocker.getBlockedResponse(reqUrl, acceptHeader)
         }
         return super.shouldInterceptRequest(view, request)
+    }
+
+    private fun findHeaderIgnoreCase(headers: Map<String, String>?, targetName: String): String? {
+        if (headers.isNullOrEmpty()) return null
+        headers[targetName]?.let { return it }
+        for ((key, value) in headers) {
+            if (key.equals(targetName, ignoreCase = true)) return value
+        }
+        return null
     }
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         val urlStr = request?.url?.toString() ?: return false
         val scheme = request.url?.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") {
-            if (adBlockEnabled || popupBlockStrict) onPopupBlockedCallback(urlStr)
+            if (adBlockEnabled || popupBlockStrict) {
+                recordBlockedHit()
+                onPopupBlockedCallback(urlStr)
+            }
             return true
         }
         val activePageUrl = currentPageUrl
         if (adBlockEnabled && AdBlocker.isPopupOrRedirectUrl(urlStr, activePageUrl, allowlist)) {
+            recordBlockedHit()
             onPopupBlockedCallback(urlStr)
             return true
         }
@@ -293,6 +407,7 @@ class MangaWebViewClient(
                     explicitNavTimestampMs = explicitNavTimestampMs
                 )
             ) {
+                recordBlockedHit()
                 onPopupBlockedCallback(urlStr)
                 return true
             }
@@ -344,5 +459,10 @@ class MangaWebViewClient(
         webView.post {
             webView.evaluateJavascript(script, null)
         }
+    }
+
+    companion object {
+        const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }

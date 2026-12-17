@@ -21,11 +21,15 @@ import com.mangatranslator.app.data.local.LibrarySeriesGroup
 import com.mangatranslator.app.data.local.SavedBatchCheckpoint
 import com.mangatranslator.app.data.local.TranslationHistoryEntity
 import com.mangatranslator.app.data.repository.TranslationRepository
+import com.mangatranslator.app.data.security.SavedBookmark
 import com.mangatranslator.app.data.security.SecureStorageManager
+import com.mangatranslator.app.domain.engine.ProviderRegistry
 import com.mangatranslator.app.domain.engine.TextBatchTranslator
+import com.mangatranslator.app.domain.model.ApiProvider
 import com.mangatranslator.app.domain.model.ComicImageTarget
 import com.mangatranslator.app.domain.model.DetectedRegion
 import com.mangatranslator.app.domain.model.DomSyncStatus
+import com.mangatranslator.app.domain.model.OmnibarSearchEngine
 import com.mangatranslator.app.domain.model.PipelineMetrics
 import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ReadingOrder
@@ -112,6 +116,17 @@ data class WebNavigationCommand(
     val url: String? = null
 )
 
+data class WebLoadErrorState(
+    val failingUrl: String,
+    val description: String
+)
+
+data class PendingDeepSeekFallback(
+    val message: String,
+    val standaloneMode: Boolean = false,
+    val webImageIds: List<String> = emptyList()
+)
+
 data class ReaderUiState(
     val activeTab: AppTab = AppTab.READER,
     val currentUrl: String? = null,
@@ -149,6 +164,12 @@ data class ReaderUiState(
     val libraryReaderSession: LibraryReaderSession? = null,
     val libraryRenderVersion: Int = 0,
     val pendingShareIntent: Intent? = null,
+    val bookmarks: List<SavedBookmark> = emptyList(),
+    val isDesktopMode: Boolean = false,
+    val webLoadError: WebLoadErrorState? = null,
+    val blockedAdsCountOnPage: Int = 0,
+    val currentWebPageTitle: String = "",
+    val pendingDeepSeekFallback: PendingDeepSeekFallback? = null,
     val config: TranslationConfig = TranslationConfig()
 )
 
@@ -195,7 +216,12 @@ class ReaderViewModel(
         val translatedBitmap: Bitmap,
         val regions: List<DetectedRegion>,
         val readingOrder: ReadingOrder,
-        val title: String
+        val title: String,
+        val sourceUrl: String = "",
+        val sessionGroup: String = "",
+        val pageOrder: Int = 0,
+        val metrics: PipelineMetrics = PipelineMetrics(),
+        val savedHistoryId: Long? = null
     )
 
     private val incognitoDocPages = object : LinkedHashMap<Pair<String, Int>, InMemoryTranslatedPage>(24, 0.75f, true) {
@@ -216,10 +242,12 @@ class ReaderViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val loadedConfig = secureStorage.loadConfig()
             val checkpoint = if (loadedConfig.incognitoMode) null else checkpointStore.loadCheckpoint()
+            val savedBookmarks = secureStorage.loadBookmarks()
             _uiState.update {
                 it.copy(
                     config = loadedConfig,
-                    recoverableCheckpoint = checkpoint
+                    recoverableCheckpoint = checkpoint,
+                    bookmarks = savedBookmarks
                 )
             }
         }
@@ -241,6 +269,101 @@ class ReaderViewModel(
         _uiState.update { it.copy(isDiagnosticsExpanded = !it.isDiagnosticsExpanded) }
     }
 
+    fun toggleDesktopMode() {
+        _uiState.update { state ->
+            val next = !state.isDesktopMode
+            state.copy(
+                isDesktopMode = next,
+                webLoadError = null,
+                statusMessage = if (next) "Desktop site mode ON" else "Mobile site mode ON"
+            )
+        }
+    }
+
+    fun onWebPageTitleChanged(title: String) {
+        val clean = title.trim()
+        if (clean.isBlank() || clean.equals("about:blank", ignoreCase = true)) return
+        _uiState.update { it.copy(currentWebPageTitle = clean) }
+    }
+
+    fun onBlockedCountChanged(count: Int) {
+        _uiState.update { it.copy(blockedAdsCountOnPage = count.coerceAtLeast(0)) }
+    }
+
+    fun onMainFrameWebError(failingUrl: String, description: String) {
+        _uiState.update {
+            it.copy(
+                isWebLoading = false,
+                webLoadError = WebLoadErrorState(
+                    failingUrl = failingUrl.ifBlank { it.currentUrl.orEmpty() },
+                    description = description.ifBlank { "Unable to load webpage" }
+                )
+            )
+        }
+    }
+
+    fun retryLastWebPage() {
+        _uiState.update { it.copy(webLoadError = null) }
+        refreshActiveWebPage()
+    }
+
+    fun closeFailedWebPageToHome() {
+        stopBatchTranslationIfRunning()
+        _uiState.update {
+            it.copy(
+                currentUrl = null,
+                addressBarInput = "",
+                webLoadError = null,
+                isWebLoading = false,
+                detectedImages = emptyList(),
+                selectedWebImageIds = emptySet(),
+                blockedAdsCountOnPage = 0,
+                currentWebPageTitle = "",
+                pendingDeepSeekFallback = null
+            )
+        }
+    }
+
+    fun toggleBookmarkCurrentPage() {
+        val state = _uiState.value
+        val url = state.currentUrl?.takeIf { it.startsWith("http") } ?: return
+        if (state.config.incognitoMode) {
+            _uiState.update { it.copy(statusMessage = "Disable Incognito Mode to save bookmarks.") }
+            return
+        }
+        val normalized = LibraryGrouper.normalizeWebChapterUrl(url)
+        val existing = state.bookmarks.firstOrNull { LibraryGrouper.normalizeWebChapterUrl(it.url) == normalized }
+        val updated = if (existing != null) {
+            state.bookmarks.filterNot { LibraryGrouper.normalizeWebChapterUrl(it.url) == normalized }
+        } else {
+            val cleanTitle = state.currentWebPageTitle.trim()
+                .takeIf { it.isNotBlank() && !it.startsWith("http", ignoreCase = true) }
+                ?: Uri.parse(url).host?.removePrefix("www.")
+                ?: "Saved Site"
+            listOf(SavedBookmark(title = cleanTitle.take(42), url = url)) + state.bookmarks
+        }
+        _uiState.update {
+            it.copy(
+                bookmarks = updated,
+                statusMessage = if (existing != null) "Removed bookmark." else "Site bookmarked!"
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            secureStorage.saveBookmarks(updated)
+        }
+    }
+
+    fun removeBookmark(url: String) {
+        val normalized = LibraryGrouper.normalizeWebChapterUrl(url)
+        val updated = _uiState.value.bookmarks.filterNot {
+            LibraryGrouper.normalizeWebChapterUrl(it.url) == normalized
+        }
+        _uiState.update { it.copy(bookmarks = updated) }
+        viewModelScope.launch(Dispatchers.IO) {
+            secureStorage.saveBookmarks(updated)
+        }
+    }
+
     fun navigateToInputUrl() {
         val raw = _uiState.value.addressBarInput.trim()
         if (raw.isBlank()) return
@@ -256,12 +379,9 @@ class ReaderViewModel(
             }
             return
         }
-        val normalized = if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            raw
-        } else {
-            "https://$raw"
-        }
-        loadUrl(normalized)
+        val target = resolveNavigationTarget(raw, _uiState.value.config.omnibarSearchEngine)
+            ?: return
+        loadUrl(target)
     }
 
     fun loadUrl(url: String) {
@@ -281,6 +401,10 @@ class ReaderViewModel(
                 addressBarInput = url,
                 pendingWebCommand = WebNavigationCommand(System.nanoTime(), WebNavAction.LOAD_URL, url),
                 isWebLoading = true,
+                webLoadError = null,
+                blockedAdsCountOnPage = 0,
+                currentWebPageTitle = "",
+                pendingDeepSeekFallback = null,
                 webChapterEpoch = it.webChapterEpoch + 1,
                 detectedImages = emptyList(),
                 selectedWebImageIds = emptySet(),
@@ -306,12 +430,14 @@ class ReaderViewModel(
             it.copy(
                 pendingWebCommand = WebNavigationCommand(System.nanoTime(), WebNavAction.RELOAD, current),
                 isWebLoading = true,
+                webLoadError = null,
+                blockedAdsCountOnPage = 0,
+                pendingDeepSeekFallback = null,
                 webChapterEpoch = it.webChapterEpoch + 1,
                 detectedImages = emptyList(),
                 selectedWebImageIds = emptySet(),
                 batchState = BatchTranslationState(),
-                lastTranslatedWebImageId = null
-                ,
+                lastTranslatedWebImageId = null,
                 lastTranslatedRegions = emptyList(),
                 editorSession = null
             )
@@ -340,6 +466,7 @@ class ReaderViewModel(
     }
 
     fun onWebPageStarted(url: String, canGoBack: Boolean, canGoForward: Boolean) {
+        _uiState.update { it.copy(webLoadError = null) }
         transitionWebNavigation(url, canGoBack, canGoForward, isFinished = false)
     }
 
@@ -372,6 +499,9 @@ class ReaderViewModel(
                     webCanGoBack = canGoBack,
                     webCanGoForward = canGoForward,
                     isWebLoading = !isFinished,
+                    blockedAdsCountOnPage = if (!isFinished) 0 else state.blockedAdsCountOnPage,
+                    currentWebPageTitle = if (!isFinished) "" else state.currentWebPageTitle,
+                    pendingDeepSeekFallback = null,
                     webChapterEpoch = state.webChapterEpoch + 1,
                     detectedImages = emptyList(),
                     selectedWebImageIds = emptySet(),
@@ -422,6 +552,10 @@ class ReaderViewModel(
                 webCanGoBack = false,
                 webCanGoForward = false,
                 isWebLoading = false,
+                webLoadError = null,
+                blockedAdsCountOnPage = 0,
+                currentWebPageTitle = "",
+                pendingDeepSeekFallback = null,
                 detectedImages = emptyList(),
                 selectedWebImageIds = emptySet(),
                 isWebGalleryOpen = false,
@@ -1175,11 +1309,13 @@ class ReaderViewModel(
 
     fun translateActiveContent(
         preferredWebImageId: String? = null,
+        configOverride: TranslationConfig? = null,
         onWebImageTranslated: (imageId: String, dataUri: String) -> Unit
     ) {
         val state = _uiState.value
+        val activeConfig = configOverride ?: state.config
         if (activeTranslationJob?.isActive == true || state.isTranslating) return
-        if (!hasRequiredCredentials(state.config)) return
+        if (!hasRequiredCredentials(activeConfig)) return
 
         val standaloneBmp = state.standaloneOriginalBitmap
         if (standaloneBmp != null) {
@@ -1189,15 +1325,16 @@ class ReaderViewModel(
                     _uiState.update {
                         it.copy(
                             isTranslating = true,
+                            pendingDeepSeekFallback = null,
                             progressStage = "Starting…",
                             activeStage = null
                         )
                     }
                     val seriesKey = state.standaloneSourceLabel ?: "local"
-                    val standaloneCastContext = buildSeriesCastPrompt(seriesKey, state.config)
+                    val standaloneCastContext = buildSeriesCastPrompt(seriesKey, activeConfig)
                     val res = repository.translateImage(
                         originalBitmap = standaloneBmp,
-                        config = state.config,
+                        config = activeConfig,
                         sourceUrl = "local://${state.standaloneSourceLabel ?: "image"}",
                         pageTitle = state.standaloneSourceLabel ?: "Local Comic Page",
                         sessionGroup = "local:${state.standaloneSourceLabel ?: "Imported"}",
@@ -1208,7 +1345,7 @@ class ReaderViewModel(
                     when (res) {
                         is NetworkResult.Success -> {
                             updateCarryover(res.data.extractedLinesForContext)
-                            mergeAutoGlossary(seriesKey, res.data.glossaryUpdates, state.config)
+                            mergeAutoGlossary(seriesKey, res.data.glossaryUpdates, activeConfig)
                             // Never show ugly dark timing bar on normal completion; surface via optional Diagnostics panel
                             _uiState.update {
                                 it.copy(
@@ -1219,17 +1356,28 @@ class ReaderViewModel(
                                     standaloneShowOriginal = false,
                                     lastTranslatedHistoryId = res.data.historyId.takeIf { id -> id > 0 },
                                     lastTranslatedRegions = res.data.regions,
-                                    lastMetrics = res.data.metrics
+                                    lastMetrics = res.data.metrics,
+                                    pendingDeepSeekFallback = null
                                 )
                             }
                         }
                         is NetworkResult.Error -> {
+                            val isGeminiSafetyBlock = res.message.contains("[GEMINI_SAFETY_BLOCK]")
+                            val cleanMsg = res.message.replace("[GEMINI_SAFETY_BLOCK]", "").trim()
+                            val hasDeepSeek = state.config.keyFor(ApiProvider.DEEPSEEK).isNotBlank()
+                            val fallback = if (isGeminiSafetyBlock && hasDeepSeek && activeConfig.provider == ApiProvider.GEMINI) {
+                                PendingDeepSeekFallback(
+                                    message = cleanMsg,
+                                    standaloneMode = true
+                                )
+                            } else null
                             _uiState.update {
                                 it.copy(
                                     isTranslating = false,
                                     progressStage = "",
                                     activeStage = null,
-                                    statusMessage = "Failed: ${res.message}"
+                                    pendingDeepSeekFallback = fallback,
+                                    statusMessage = "Failed: $cleanMsg"
                                 )
                             }
                         }
@@ -1421,6 +1569,7 @@ class ReaderViewModel(
         queueIds: List<String>,
         preserveCompletedFrom: Set<String>,
         pageOrderLookup: Map<String, Int>,
+        configOverride: TranslationConfig? = null,
         onWebImageTranslated: (imageId: String, dataUri: String) -> Unit
     ) {
         if (queueIds.isEmpty()) return
@@ -1435,6 +1584,7 @@ class ReaderViewModel(
             it.copy(
                 isTranslating = true,
                 isDocumentBatchActive = false,
+                pendingDeepSeekFallback = null,
                 batchState = initialBatch,
                 progressStage = "Starting…",
                 activeStage = null
@@ -1450,6 +1600,8 @@ class ReaderViewModel(
         lateinit var webJob: Job
         webJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var abortedByNavigation = false
+            val safetyBlockedIds = mutableListOf<String>()
+            var lastSafetyMessage = ""
             try {
                 val pending = initialBatch.nextPendingIds()
                 for (targetId in pending) {
@@ -1530,13 +1682,14 @@ class ReaderViewModel(
                     val pageOrd = pageOrderLookup[target.id] ?: positionInBatch
                     val webSessionGroup = deriveWebSessionGroup(activeUrl)
                     val webSeriesKey = WebChapterSessionFilter.deriveSeriesKey(activeUrl)
-                    val currentCfg = _uiState.value.config
+                    val currentCfg = configOverride ?: _uiState.value.config
                     val webCastContext = buildSeriesCastPrompt(webSeriesKey, currentCfg)
+                    val pageBaseTitle = derivePageTitle(activeUrl)
                     val res = repository.translateImage(
                         originalBitmap = selection.bitmap,
                         config = currentCfg,
                         sourceUrl = selection.resolvedUrl.ifBlank { activeUrl },
-                        pageTitle = "${derivePageTitle(activeUrl)} ($pageOrd)",
+                        pageTitle = "$pageBaseTitle ($pageOrd)",
                         sessionGroup = webSessionGroup,
                         pageOrder = pageOrd,
                         previousPageContext = contextCarryover.toList(),
@@ -1548,7 +1701,7 @@ class ReaderViewModel(
                     when (res) {
                         is NetworkResult.Success -> {
                             updateCarryover(res.data.extractedLinesForContext)
-                            mergeAutoGlossary(webSeriesKey, res.data.glossaryUpdates, _uiState.value.config)
+                            mergeAutoGlossary(webSeriesKey, res.data.glossaryUpdates, currentCfg)
                             if (res.data.historyId <= 0) {
                                 val order = runCatching { ReadingOrder.valueOf(res.data.readingOrder) }.getOrDefault(ReadingOrder.RTL)
                                 incognitoWebPages[target.id] = InMemoryTranslatedPage(
@@ -1556,7 +1709,11 @@ class ReaderViewModel(
                                     translatedBitmap = res.data.translatedBitmap,
                                     regions = res.data.regions,
                                     readingOrder = order,
-                                    title = "${derivePageTitle(activeUrl)} ($pageOrd)"
+                                    title = "$pageBaseTitle ($pageOrd)",
+                                    sourceUrl = selection.resolvedUrl.ifBlank { activeUrl },
+                                    sessionGroup = webSessionGroup,
+                                    pageOrder = pageOrd,
+                                    metrics = res.data.metrics
                                 )
                             }
                             val outputState = TranslatedOutputState(
@@ -1589,11 +1746,18 @@ class ReaderViewModel(
                             }
                         }
                         is NetworkResult.Error -> {
-                            val nextBatch = _uiState.value.batchState.markFailed(target.id, res.message)
+                            val isGeminiSafety = res.message.contains("[GEMINI_SAFETY_BLOCK]") &&
+                                currentCfg.provider == ApiProvider.GEMINI
+                            val cleanErr = res.message.replace("[GEMINI_SAFETY_BLOCK]", "").trim()
+                            if (isGeminiSafety) {
+                                safetyBlockedIds.add(target.id)
+                                lastSafetyMessage = cleanErr
+                            }
+                            val nextBatch = _uiState.value.batchState.markFailed(target.id, cleanErr)
                             _uiState.update {
                                 it.copy(
                                     batchState = nextBatch,
-                                    statusMessage = if (it.batchState.totalCount == 1) "Failed: ${res.message}" else it.statusMessage
+                                    statusMessage = if (it.batchState.totalCount == 1) "Failed: $cleanErr" else it.statusMessage
                                 )
                             }
                             if (batchSnapshot.totalCount > 1 && activeUrl.startsWith("http")) {
@@ -1618,6 +1782,16 @@ class ReaderViewModel(
                     if (finishedBatch.failedCount == 0) {
                         checkpointStore.clearCheckpoint()
                     }
+                    val hasDeepSeek = _uiState.value.config.keyFor(ApiProvider.DEEPSEEK).isNotBlank()
+                    val dsFallback = if (safetyBlockedIds.isNotEmpty() && hasDeepSeek) {
+                        PendingDeepSeekFallback(
+                            message = lastSafetyMessage.ifBlank {
+                                "${safetyBlockedIds.size} page(s) blocked by Gemini safety filters."
+                            },
+                            standaloneMode = false,
+                            webImageIds = safetyBlockedIds.toList()
+                        )
+                    } else null
                     val summaryMsg = when {
                         finishedBatch.failedCount > 0 && finishedBatch.totalCount > 1 ->
                             "Done: ${finishedBatch.completedCount}/${finishedBatch.totalCount} translated · ${finishedBatch.failedCount} failed"
@@ -1631,6 +1805,7 @@ class ReaderViewModel(
                             progressStage = "",
                             activeStage = null,
                             batchState = finishedBatch.copy(status = BatchStatus.COMPLETED, currentImageId = null),
+                            pendingDeepSeekFallback = dsFallback,
                             statusMessage = summaryMsg
                         )
                     }
@@ -1978,7 +2153,158 @@ class ReaderViewModel(
         }
     }
 
-    // --- Export, Share, Library Management ---
+    // --- Export, Share, Manual Save, Library Management ---
+
+    fun saveCurrentPageToLibrary() {
+        val state = _uiState.value
+        if (state.config.incognitoMode) {
+            _uiState.update { it.copy(statusMessage = "Disable Incognito Mode to save pages to Library.") }
+            return
+        }
+        val webImgId = state.lastTranslatedWebImageId
+        if (webImgId != null && state.standaloneOriginalBitmap == null) {
+            saveWebImageToLibrary(webImgId)
+            return
+        }
+        val origBmp = state.standaloneOriginalBitmap
+        val transBmp = state.standaloneTranslatedBitmap
+        if (origBmp == null || transBmp == null) {
+            _uiState.update { it.copy(statusMessage = "Translate a page first before saving to Library.") }
+            return
+        }
+        if (state.lastTranslatedHistoryId != null) {
+            _uiState.update { it.copy(statusMessage = "Already saved in Library.") }
+            return
+        }
+        val memPage = webImgId?.let { incognitoWebPages[it] }
+        val sourceUrl = memPage?.sourceUrl?.takeIf { it.isNotBlank() }
+            ?: "local://${state.standaloneSourceLabel ?: "image"}"
+        val sessionGrp = memPage?.sessionGroup?.takeIf { it.isNotBlank() }
+            ?: "local:${state.standaloneSourceLabel ?: "Imported"}"
+        val title = memPage?.title?.takeIf { it.isNotBlank() }
+            ?: state.standaloneSourceLabel
+            ?: "Comic Page"
+        viewModelScope.launch {
+            runCatching {
+                repository.saveManualPageToLibrary(
+                    originalBitmap = origBmp,
+                    translatedBitmap = transBmp,
+                    regions = state.lastTranslatedRegions,
+                    config = state.config,
+                    sourceUrl = sourceUrl,
+                    pageTitle = title,
+                    sessionGroup = sessionGrp,
+                    pageOrder = memPage?.pageOrder ?: 0,
+                    metrics = state.lastMetrics ?: PipelineMetrics()
+                )
+            }.onSuccess { saved ->
+                if (webImgId != null && memPage != null) {
+                    incognitoWebPages[webImgId] = memPage.copy(savedHistoryId = saved.id)
+                }
+                _uiState.update { s ->
+                    val updatedImgs = if (webImgId != null) {
+                        s.detectedImages.map { t ->
+                            if (t.id == webImgId && t.outputState != null) {
+                                t.copy(outputState = t.outputState.copy(historyId = saved.id))
+                            } else t
+                        }
+                    } else s.detectedImages
+                    s.copy(
+                        detectedImages = updatedImgs,
+                        lastTranslatedHistoryId = saved.id,
+                        statusMessage = "Saved to Library!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Could not save: ${err.localizedMessage}") }
+            }
+        }
+    }
+
+    fun saveWebImageToLibrary(imageId: String) {
+        val state = _uiState.value
+        if (state.config.incognitoMode) {
+            _uiState.update { it.copy(statusMessage = "Disable Incognito Mode to save pages to Library.") }
+            return
+        }
+        val target = state.detectedImages.firstOrNull { it.id == imageId }
+        val existingHistoryId = target?.outputState?.historyId?.takeIf { it > 0 }
+            ?: incognitoWebPages[imageId]?.savedHistoryId
+        if (existingHistoryId != null) {
+            _uiState.update { it.copy(statusMessage = "Already saved in Library.") }
+            return
+        }
+        val memPage = incognitoWebPages[imageId]
+        if (memPage == null) {
+            _uiState.update { it.copy(statusMessage = "Translated image is no longer in temporary memory.") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repository.saveManualPageToLibrary(
+                    originalBitmap = memPage.originalBitmap,
+                    translatedBitmap = memPage.translatedBitmap,
+                    regions = memPage.regions,
+                    config = state.config,
+                    sourceUrl = memPage.sourceUrl.ifBlank { state.currentUrl.orEmpty() },
+                    pageTitle = memPage.title,
+                    sessionGroup = memPage.sessionGroup.ifBlank { deriveWebSessionGroup(state.currentUrl.orEmpty()) },
+                    pageOrder = memPage.pageOrder,
+                    readingOrder = memPage.readingOrder,
+                    metrics = memPage.metrics
+                )
+            }.onSuccess { saved ->
+                incognitoWebPages[imageId] = memPage.copy(savedHistoryId = saved.id)
+                _uiState.update { s ->
+                    val updatedImgs = s.detectedImages.map { t ->
+                        if (t.id == imageId && t.outputState != null) {
+                            t.copy(outputState = t.outputState.copy(historyId = saved.id))
+                        } else t
+                    }
+                    s.copy(
+                        detectedImages = updatedImgs,
+                        lastTranslatedHistoryId = if (s.lastTranslatedWebImageId == imageId) saved.id else s.lastTranslatedHistoryId,
+                        statusMessage = "Saved page to Library!"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Could not save page: ${err.localizedMessage}") }
+            }
+        }
+    }
+
+    fun dismissDeepSeekFallback() {
+        _uiState.update { it.copy(pendingDeepSeekFallback = null) }
+    }
+
+    fun retryWithDeepSeekFallback(onWebImageTranslated: (imageId: String, dataUri: String) -> Unit = { _, _ -> }) {
+        val state = _uiState.value
+        val fallback = state.pendingDeepSeekFallback ?: return
+        val deepSeekKey = state.config.keyFor(ApiProvider.DEEPSEEK)
+        if (deepSeekKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    pendingDeepSeekFallback = null,
+                    statusMessage = "Add a DeepSeek API key in Settings first."
+                )
+            }
+            return
+        }
+        val dsConfig = state.config.withSelectedProvider(ApiProvider.DEEPSEEK)
+        _uiState.update { it.copy(pendingDeepSeekFallback = null) }
+        if (fallback.standaloneMode) {
+            translateActiveContent(configOverride = dsConfig, onWebImageTranslated = onWebImageTranslated)
+        } else if (fallback.webImageIds.isNotEmpty()) {
+            val orderLookup = state.detectedImages.mapIndexed { idx, img -> img.id to (idx + 1) }.toMap()
+            runBatchQueue(
+                queueIds = fallback.webImageIds,
+                preserveCompletedFrom = emptySet(),
+                pageOrderLookup = orderLookup,
+                configOverride = dsConfig,
+                onWebImageTranslated = onWebImageTranslated
+            )
+        }
+    }
 
     fun exportCurrentOrHistory(entity: TranslationHistoryEntity? = null) {
         viewModelScope.launch {
@@ -1988,15 +2314,17 @@ class ReaderViewModel(
                     .onFailure { e -> _uiState.update { it.copy(statusMessage = "Export failed: ${e.localizedMessage}") } }
                 return@launch
             }
-            val currentBmp = _uiState.value.editorSession?.previewBitmap
-                ?: _uiState.value.standaloneTranslatedBitmap
+            val state = _uiState.value
+            val currentBmp = state.editorSession?.previewBitmap
+                ?: state.standaloneTranslatedBitmap
+                ?: state.lastTranslatedWebImageId?.let { incognitoWebPages[it]?.translatedBitmap }
             if (currentBmp != null) {
                 ImageExporter.exportToGallery(getApplication(), currentBmp)
                     .onSuccess { _uiState.update { it.copy(statusMessage = "Saved PNG to Pictures/MangaTranslator!") } }
                     .onFailure { e -> _uiState.update { it.copy(statusMessage = "Export failed: ${e.localizedMessage}") } }
                 return@launch
             }
-            val histId = _uiState.value.lastTranslatedHistoryId ?: return@launch
+            val histId = state.lastTranslatedHistoryId ?: return@launch
             val hist = repository.getHistoryItem(histId) ?: return@launch
             repository.exportHistoryToGallery(hist)
                 .onSuccess { _uiState.update { it.copy(statusMessage = "Saved PNG to Pictures/MangaTranslator!") } }
@@ -2012,15 +2340,17 @@ class ReaderViewModel(
                     .onFailure { e -> _uiState.update { it.copy(statusMessage = "Share failed: ${e.localizedMessage}") } }
                 return@launch
             }
-            val currentBmp = _uiState.value.editorSession?.previewBitmap
-                ?: _uiState.value.standaloneTranslatedBitmap
+            val state = _uiState.value
+            val currentBmp = state.editorSession?.previewBitmap
+                ?: state.standaloneTranslatedBitmap
+                ?: state.lastTranslatedWebImageId?.let { incognitoWebPages[it]?.translatedBitmap }
             if (currentBmp != null) {
                 ImageExporter.createShareIntent(getApplication(), currentBmp)
                     .onSuccess { intent -> _uiState.update { it.copy(pendingShareIntent = intent) } }
                     .onFailure { e -> _uiState.update { it.copy(statusMessage = "Share failed: ${e.localizedMessage}") } }
                 return@launch
             }
-            val histId = _uiState.value.lastTranslatedHistoryId ?: return@launch
+            val histId = state.lastTranslatedHistoryId ?: return@launch
             val hist = repository.getHistoryItem(histId) ?: return@launch
             repository.createShareIntentForHistory(hist)
                 .onSuccess { intent -> _uiState.update { it.copy(pendingShareIntent = intent) } }
@@ -2292,6 +2622,13 @@ class ReaderViewModel(
     }
 
     private fun derivePageTitle(url: String): String {
+        val webTitle = _uiState.value.currentWebPageTitle.trim()
+        if (webTitle.isNotBlank() &&
+            !webTitle.startsWith("http://", ignoreCase = true) &&
+            !webTitle.startsWith("https://", ignoreCase = true)
+        ) {
+            return webTitle.take(64)
+        }
         if (url.isBlank()) return "Web Comic"
         return Uri.parse(url).host?.removePrefix("www.") ?: "Web Comic"
     }
@@ -2314,5 +2651,42 @@ class ReaderViewModel(
     companion object {
         private const val MAX_CONTEXT_CARRYOVER_LINES = 18
         private const val MAX_SERIES_CAST_ENTRIES = 28
+
+        private val HOST_OR_DOMAIN_REGEX = Regex(
+            pattern = "^(?:localhost|(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}|(?:\\d{1,3}\\.){3}\\d{1,3})(?::\\d+)?(?:/.*|\\?.*|#.*)?$",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Resolves omnibar input into an HTTPS URL if it resembles a valid URL/domain,
+         * or routes plain-text queries to the configured search engine (Google by default).
+         */
+        fun resolveNavigationTarget(
+            rawInput: String,
+            searchEngine: OmnibarSearchEngine = OmnibarSearchEngine.GOOGLE
+        ): String? {
+            val trimmed = rawInput.trim()
+            if (trimmed.isBlank()) return null
+            val lower = trimmed.lowercase()
+            if (lower.startsWith("file:") ||
+                lower.startsWith("javascript:") ||
+                lower.startsWith("content:") ||
+                lower.startsWith("intent:") ||
+                lower.startsWith("data:")
+            ) {
+                return null
+            }
+            if ((lower.startsWith("http://") || lower.startsWith("https://")) && !trimmed.any(Char::isWhitespace)) {
+                return trimmed
+            }
+            if (!trimmed.any(Char::isWhitespace) && HOST_OR_DOMAIN_REGEX.matches(trimmed)) {
+                return "https://$trimmed"
+            }
+            val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
+            return when (searchEngine) {
+                OmnibarSearchEngine.GOOGLE -> "https://www.google.com/search?q=$encoded"
+                OmnibarSearchEngine.DUCKDUCKGO -> "https://duckduckgo.com/?q=$encoded"
+            }
+        }
     }
 }

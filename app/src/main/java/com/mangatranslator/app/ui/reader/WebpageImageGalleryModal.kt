@@ -55,6 +55,8 @@ fun WebpageImageGalleryModal(
     onTranslateSingle: (String) -> Unit,
     onOpenTranslated: (String) -> Unit = {},
     onRetryDomSync: () -> Unit = {},
+    canManualSaveToLibrary: Boolean = false,
+    onSaveImageToLibrary: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -345,6 +347,15 @@ fun WebpageImageGalleryModal(
                                                 modifier = Modifier.height(26.dp)
                                             ) {
                                                 Text("Sync", fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (canManualSaveToLibrary && target.outputState?.historyId == null) {
+                                            TextButton(
+                                                onClick = { onSaveImageToLibrary(target.id) },
+                                                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(26.dp)
+                                            ) {
+                                                Text("Save", fontSize = 11.sp)
                                             }
                                         }
                                         TextButton(

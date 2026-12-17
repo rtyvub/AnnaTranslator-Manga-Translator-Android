@@ -722,6 +722,8 @@
                     }
                 });
             }
+            img.onload = null;
+            img.onerror = null;
             img.loading = "eager";
             img.dataset.translatedUri = translatedDataUri;
             img.dataset.mangaTranslated = "1";
@@ -753,6 +755,8 @@
             }
             const isTranslated = (img.src === img.dataset.translatedUri);
             const orig = img.dataset.originalSrc || fallbackOriginalSrc || "";
+            img.onload = null;
+            img.onerror = null;
             img.src = isTranslated ? orig : img.dataset.translatedUri;
             img.dataset.mangaTranslated = isTranslated ? "0" : "1";
             if (img.parentElement && img.parentElement.tagName === "PICTURE") {
@@ -774,6 +778,36 @@
         if (syncChapterUrlIfChanged()) {
             setTimeout(() => scanImages(true), 220);
         }
+    };
+
+    window.mangaSetBottomClearance = function (clearancePx) {
+        try {
+            const h = Math.max(0, Math.round(Number(clearancePx) || 0));
+            bridgeState.bottomClearancePx = h;
+            const smartRoot = document.getElementById("manga-smart-scroll-root");
+            const isHorizontal = !!(smartRoot && (
+                smartRoot.classList.contains("layout-horizontal-ltr") ||
+                smartRoot.classList.contains("layout-horizontal-rtl")
+            ));
+            let spacer = document.getElementById("__manga_bottom_spacer");
+            if (isHorizontal || h <= 0) {
+                if (spacer) spacer.style.height = "0px";
+                return;
+            }
+            if (!document.body) return;
+            if (!spacer) {
+                spacer = document.createElement("div");
+                spacer.id = "__manga_bottom_spacer";
+                spacer.style.cssText = "width:100%;pointer-events:none;background:transparent;display:block;clear:both;flex-shrink:0;";
+                document.body.appendChild(spacer);
+            } else if (document.body.lastElementChild !== spacer) {
+                document.body.appendChild(spacer);
+            }
+            const targetH = h + "px";
+            if (spacer.style.height !== targetH) {
+                spacer.style.height = targetH;
+            }
+        } catch (e) {}
     };
 
     if (!bridgeState.hooksInstalled) {
@@ -818,9 +852,22 @@
             scanImages(false);
             setTimeout(() => scanImages(false), 600);
         });
-        window.addEventListener("scroll", () => {
+        window.__mangaLastScrollAt = 0;
+        const scheduleIdleRescan = function (delayMs) {
             clearTimeout(window.__mangaScrollTimer);
-            window.__mangaScrollTimer = setTimeout(() => scanImages(false), 260);
+            window.__mangaScrollTimer = setTimeout(() => {
+                const elapsed = Date.now() - (window.__mangaLastScrollAt || 0);
+                if (elapsed < 440) {
+                    scheduleIdleRescan(480 - elapsed);
+                    return;
+                }
+                scanImages(false);
+            }, delayMs);
+        };
+
+        window.addEventListener("scroll", () => {
+            window.__mangaLastScrollAt = Date.now();
+            scheduleIdleRescan(480);
         }, { passive: true });
         document.addEventListener("click", () => {
             setTimeout(() => scanImages(false), 380);
@@ -828,7 +875,14 @@
 
         const observer = new MutationObserver(() => {
             clearTimeout(window.__mangaMutationTimer);
-            window.__mangaMutationTimer = setTimeout(() => scanImages(false), 180);
+            window.__mangaMutationTimer = setTimeout(() => {
+                const elapsed = Date.now() - (window.__mangaLastScrollAt || 0);
+                if (elapsed < 480) {
+                    scheduleIdleRescan(500 - elapsed);
+                    return;
+                }
+                scanImages(false);
+            }, 520);
         });
         observer.observe(document.body || document.documentElement, {
             childList: true,

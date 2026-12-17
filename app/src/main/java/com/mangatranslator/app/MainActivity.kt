@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -33,6 +34,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        requestOptimalRefreshRate()
+        com.mangatranslator.app.webview.AdBlocker.initialize(applicationContext)
 
         handleIncomingIntent(intent)
 
@@ -64,6 +67,48 @@ class MainActivity : ComponentActivity() {
                 ) {
                     ReaderScreen(viewModel = viewModel)
                 }
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        requestOptimalRefreshRate()
+    }
+
+    private fun requestOptimalRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            if (activeDisplay != null) {
+                val activeMode = activeDisplay.mode
+                val bestMode = activeDisplay.supportedModes
+                    .filter {
+                        it.physicalWidth == activeMode.physicalWidth &&
+                            it.physicalHeight == activeMode.physicalHeight
+                    }
+                    .maxByOrNull { it.refreshRate }
+                val params = window.attributes
+                var changed = false
+                if (bestMode != null && bestMode.modeId != params.preferredDisplayModeId) {
+                    params.preferredDisplayModeId = bestMode.modeId
+                    changed = true
+                }
+                val targetHz = bestMode?.refreshRate ?: activeDisplay.refreshRate
+                if (targetHz > 60f && params.preferredRefreshRate != targetHz) {
+                    params.preferredRefreshRate = targetHz
+                    changed = true
+                }
+                if (changed) {
+                    window.attributes = params
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.decorView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
             }
         }
     }

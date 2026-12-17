@@ -4,11 +4,13 @@ import com.mangatranslator.app.core.AppConstants
 
 enum class ApiProvider(
     val displayName: String,
+    val keyShortName: String,
     val hasFreeTier: Boolean,
     val portalUrl: String,
     val tierSummary: String
 ) {
     GEMINI(
+        "Google Gemini",
         "Google Gemini",
         true,
         AppConstants.GEMINI_API_PORTAL,
@@ -16,22 +18,28 @@ enum class ApiProvider(
     ),
     DEEPSEEK(
         "DeepSeek",
+        "DeepSeek",
         false,
         AppConstants.DEEPSEEK_API_PORTAL,
         "Low pay-as-you-go pricing ($0.15/M uncached) · Strong CJK + Hindi"
     ),
     DEEPL(
         "DeepL API",
+        "DeepL",
         true,
         AppConstants.DEEPL_API_PORTAL,
         "Free tier: 500,000 chars/month (keys ending with :fx use api-free.deepl.com)"
     ),
     SARVAM(
         "Sarvam AI (Mayura)",
+        "Sarvam AI",
         true,
         AppConstants.SARVAM_API_PORTAL,
         "Indic specialist (mayura:v1) · Natural & Colloquial/Hinglish Hindi from English"
     );
+
+    val keyFieldLabel: String get() = "$keyShortName API Key"
+    val getKeyButtonLabel: String get() = "Get $keyShortName API Key"
 
     fun defaultModel(): String = when (this) {
         GEMINI -> AppConstants.DEFAULT_GEMINI_MODEL
@@ -39,6 +47,48 @@ enum class ApiProvider(
         DEEPL -> AppConstants.DEFAULT_DEEPL_MODEL
         SARVAM -> AppConstants.DEFAULT_SARVAM_MODEL
     }
+}
+
+enum class TranslationTone(
+    val label: String,
+    val examplePreview: String,
+    val isUncensored: Boolean = false
+) {
+    NATURAL_SCANLATION(
+        label = "Natural Scanlation",
+        examplePreview = "\"Cut it out, man...! I swear I'll kill you!\""
+    ),
+    LITERAL_FAITHFUL(
+        label = "Literal / Faithful",
+        examplePreview = "\"Stop it, you bastard...! I'll seriously beat you to death!\""
+    ),
+    GRITTY_PUNCHY(
+        label = "Gritty / Punchy",
+        examplePreview = "\"Back the hell off...! I'll fucking end you!\""
+    ),
+    MATURE_UNCENSORED(
+        label = "Mature / Uncensored",
+        examplePreview = "\"Don't stop - fuck, I'm cumming... right inside!\"",
+        isUncensored = true
+    );
+
+    companion object {
+        fun fromConfig(genreTone: String, isMatureUncensored: Boolean): TranslationTone {
+            if (isMatureUncensored) return MATURE_UNCENSORED
+            val norm = genreTone.trim().lowercase()
+            return when {
+                norm == "mature / uncensored" || "uncensored" in norm || "mature" in norm -> MATURE_UNCENSORED
+                norm == "gritty / punchy" || "gritty" in norm || "punchy" in norm || "seinen" in norm || "action" in norm -> GRITTY_PUNCHY
+                norm == "literal / faithful" || "literal" in norm || "faithful" in norm -> LITERAL_FAITHFUL
+                else -> NATURAL_SCANLATION
+            }
+        }
+    }
+}
+
+enum class OmnibarSearchEngine(val label: String, val searchUrlPrefix: String) {
+    GOOGLE("Google", "https://www.google.com/search?q="),
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=")
 }
 
 enum class TranslationQualityMode(val label: String, val subtitle: String) {
@@ -74,6 +124,7 @@ enum class SourceLanguage(val label: String, val isoHint: String) {
 data class TranslationConfig(
     val provider: ApiProvider = ApiProvider.GEMINI,
     val apiKey: String = "",
+    val apiKeys: Map<ApiProvider, String> = emptyMap(),
     val modelName: String = AppConstants.DEFAULT_GEMINI_MODEL,
     val targetLanguage: String = "English",
     val translateSfx: Boolean = true,
@@ -81,7 +132,7 @@ data class TranslationConfig(
     val monthlyBudgetLimitUsd: Double = 5.0,
     val isMatureUncensored: Boolean = false,
     val preserveHonorifics: Boolean = true,
-    val genreTone: String = "Scanlation Natural",
+    val genreTone: String = TranslationTone.NATURAL_SCANLATION.label,
     val storyContextHint: String = "",
     // Split Mobile Pipeline & Self-Hosted Backend configuration
     val processingMode: ProcessingMode = ProcessingMode.MOBILE_HYBRID,
@@ -110,8 +161,37 @@ data class TranslationConfig(
     val incognitoMode: Boolean = false,
     val smartScrollEnabled: Boolean = false,
     val smartScrollMode: SmartScrollMode = SmartScrollMode.AUTO,
-    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM
-)
+    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val autoSaveToGallery: Boolean = true,
+    val omnibarSearchEngine: OmnibarSearchEngine = OmnibarSearchEngine.GOOGLE
+) {
+    fun effectiveTone(): TranslationTone = TranslationTone.fromConfig(genreTone, isMatureUncensored)
+
+    fun keyFor(targetProvider: ApiProvider): String =
+        apiKeys[targetProvider]?.takeIf { it.isNotBlank() }
+            ?: if (targetProvider == provider) apiKey else ""
+
+    fun withSelectedProvider(targetProvider: ApiProvider): TranslationConfig {
+        val normalizedMap = ApiProvider.entries.associateWith { p -> keyFor(p) }
+        return copy(
+            provider = targetProvider,
+            apiKey = normalizedMap[targetProvider].orEmpty(),
+            apiKeys = normalizedMap,
+            modelName = targetProvider.defaultModel()
+        )
+    }
+
+    fun withProviderApiKey(targetProvider: ApiProvider, rawKey: String): TranslationConfig {
+        val trimmed = rawKey.trim()
+        val updatedMap = ApiProvider.entries.associateWith { p ->
+            if (p == targetProvider) trimmed else keyFor(p)
+        }
+        return copy(
+            apiKey = if (targetProvider == provider) trimmed else apiKey,
+            apiKeys = updatedMap
+        )
+    }
+}
 
 enum class AppThemeMode(val label: String) {
     SYSTEM("System"),

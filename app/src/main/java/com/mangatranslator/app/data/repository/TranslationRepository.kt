@@ -192,7 +192,7 @@ class TranslationRepository(
                     sessionGroup = sessionGroup,
                     pageOrder = pageOrder,
                     modelName = config.modelName,
-                    isIncognito = config.incognitoMode,
+                    isIncognito = config.incognitoMode || !config.autoSaveToGallery,
                     glossaryUpdates = data.glossaryUpdates
                 )
             }
@@ -277,7 +277,7 @@ class TranslationRepository(
                         sessionGroup = sessionGroup,
                         pageOrder = pageOrder,
                         modelName = "${config.selfHostedDetector}/${config.selfHostedTranslator}",
-                        isIncognito = config.incognitoMode
+                        isIncognito = config.incognitoMode || !config.autoSaveToGallery
                     )
                 } else {
                     onStageProgress("Applying PC LaMa patches & rendering text…")
@@ -315,7 +315,7 @@ class TranslationRepository(
                         sessionGroup = sessionGroup,
                         pageOrder = pageOrder,
                         modelName = "${config.selfHostedDetector}/${config.selfHostedTranslator}",
-                        isIncognito = config.incognitoMode
+                        isIncognito = config.incognitoMode || !config.autoSaveToGallery
                     )
                 }
             }
@@ -386,7 +386,7 @@ class TranslationRepository(
                     sessionGroup = sessionGroup,
                     pageOrder = pageOrder,
                     modelName = config.modelName,
-                    isIncognito = config.incognitoMode
+                    isIncognito = config.incognitoMode || !config.autoSaveToGallery
                 )
             }
         }
@@ -585,6 +585,61 @@ class TranslationRepository(
         if (dir.exists()) dir.listFiles()?.forEach { it.delete() }
     }
 
+    /**
+     * Persists an already-translated in-memory page into the local Library database and storage.
+     * Used when "Auto-Save Translated Pages to Gallery" is turned OFF and the user manually chooses Save.
+     */
+    suspend fun saveManualPageToLibrary(
+        originalBitmap: Bitmap,
+        translatedBitmap: Bitmap,
+        regions: List<DetectedRegion>,
+        config: TranslationConfig,
+        sourceUrl: String = "",
+        pageTitle: String = "Comic Page",
+        sessionGroup: String = "",
+        pageOrder: Int = 0,
+        readingOrder: ReadingOrder = ReadingOrder.RTL,
+        metrics: PipelineMetrics = PipelineMetrics(),
+        modelNameOverride: String? = null
+    ): TranslationHistoryEntity = withContext(Dispatchers.IO) {
+        val sourceHash = ImageExporter.computeBitmapSha256(originalBitmap)
+        val inpaintedBmp = withContext(Dispatchers.Default) {
+            inpainter.inpaintRegions(originalBitmap, regions).first
+        }
+        val origPath = ImageExporter.saveInternalPng(context, originalBitmap, "orig")
+        val inpaintPath = try {
+            ImageExporter.saveInternalPng(context, inpaintedBmp, "inpaint")
+        } finally {
+            if (!inpaintedBmp.isRecycled && inpaintedBmp !== originalBitmap) {
+                inpaintedBmp.recycle()
+            }
+        }
+        val renderedPath = ImageExporter.saveInternalPng(context, translatedBitmap, "rendered")
+        val entity = TranslationHistoryEntity(
+            sourceUrl = sourceUrl,
+            sourceHash = sourceHash,
+            pageTitle = pageTitle.ifBlank { "Comic Page" },
+            backendMode = config.processingMode.name,
+            modelName = modelNameOverride ?: buildBackendSignature(config),
+            readingOrder = readingOrder.name,
+            regionCount = regions.count { !it.isHidden },
+            regionsJson = jsonCodec.encodeToString(regions),
+            originalImagePath = origPath,
+            inpaintedImagePath = inpaintPath,
+            renderedImagePath = renderedPath,
+            detectMs = metrics.detectMs,
+            ocrMs = metrics.ocrMs,
+            translateMs = metrics.translateMs,
+            inpaintMs = metrics.inpaintMs,
+            renderMs = metrics.renderMs,
+            totalMs = metrics.totalMs,
+            sessionGroup = sessionGroup,
+            pageOrder = pageOrder
+        )
+        val insertedId = historyDao.insert(entity)
+        entity.copy(id = insertedId)
+    }
+
     data class FetchedBitmapSelection(
         val bitmap: Bitmap,
         val resolvedUrl: String,
@@ -707,6 +762,7 @@ class TranslationRepository(
 
     private fun buildBackendSignature(config: TranslationConfig): String {
         return listOf(
+            "pipe_v3",
             config.processingMode.name,
             config.provider.name,
             config.sourceLanguage.name,

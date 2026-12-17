@@ -96,6 +96,7 @@ object ReadingOrderSorter {
     /**
      * Pairs detected `text_bubble` (class 1) and `text_free` (class 2) regions
      * with enclosing `bubble` (class 0) contours so inpainting preserves bubble borders.
+     * Floating `CLASS_TEXT_FREE` regions default to [TextType.NARRATION] until OCR refines true SFX.
      */
     fun pairAndDeduplicateTextRegions(
         detections: List<RawDetectorBox>,
@@ -107,35 +108,29 @@ object ReadingOrderSorter {
         val rawTexts = nmsDetections.filter { box ->
             when (box.classId) {
                 CLASS_TEXT_BUBBLE -> true
-                CLASS_TEXT_FREE -> isSfxIncluded(box, sfxMode)
+                CLASS_TEXT_FREE -> when (sfxMode) {
+                    // Keep solid free-text narration/titles even when SFX are OFF; post-OCR filters true SFX
+                    SfxTranslationMode.OFF -> box.confidence >= 0.35f && box.area >= 1200
+                    SfxTranslationMode.IMPORTANT_ONLY -> isSfxIncluded(box, sfxMode) || box.confidence >= 0.24f
+                    SfxTranslationMode.TRANSLATE_ALL -> isSfxIncluded(box, sfxMode)
+                }
                 else -> false
             }
         }
 
-        // Deduplicate text boxes against each other regardless of text_bubble vs text_free class
-        val dedupedTexts = mutableListOf<RawDetectorBox>()
-        for (candidate in rawTexts.sortedByDescending { it.confidence }) {
-            val overlapsExisting = dedupedTexts.any { existing ->
-                computeIoU(existing, candidate) > 0.45f || containmentRatio(candidate, existing) > 0.80f
-            }
-            if (!overlapsExisting) {
-                dedupedTexts.add(candidate)
-            }
-        }
+        val dedupedTexts = deduplicateTextBoxes(rawTexts)
+        val mergedTexts = mergeAdjacentFreeTextLines(dedupedTexts, bubbles)
 
         // Pair each text box with its tightest enclosing speech bubble (if inside one)
-        return dedupedTexts.map { textBox ->
-            val parent = if (textBox.classId == CLASS_TEXT_BUBBLE) {
-                bubbles
-                    .filter { bubble -> containmentRatio(textBox, bubble) >= 0.45f }
-                    .minByOrNull { it.area }
-            } else null
+        return mergedTexts.map { textBox ->
+            val parent = bubbles
+                .filter { bubble -> containmentRatio(textBox, bubble) >= 0.45f }
+                .minByOrNull { it.area }
 
             val isVert = textBox.height > textBox.width * 1.15f
             val type = when {
-                textBox.classId == CLASS_TEXT_FREE -> TextType.SFX
-                parent != null -> TextType.DIALOGUE
-                else -> TextType.DIALOGUE
+                parent != null || textBox.classId == CLASS_TEXT_BUBBLE -> TextType.DIALOGUE
+                else -> TextType.NARRATION
             }
             PairedTextRegion(
                 textBox = textBox,
@@ -144,6 +139,133 @@ object ReadingOrderSorter {
                 isVertical = isVert
             )
         }
+    }
+
+    private fun deduplicateTextBoxes(rawTexts: List<RawDetectorBox>): List<RawDetectorBox> {
+        val kept = mutableListOf<RawDetectorBox>()
+        for (candidate in rawTexts.sortedByDescending { it.confidence }) {
+            // If an existing kept sub-fragment sits cleanly inside a fuller candidate box, upgrade to the fuller box
+            val containedIdx = kept.indexOfFirst { existing ->
+                containmentRatio(existing, candidate) > 0.70f &&
+                    candidate.area > existing.area * 1.25f &&
+                    candidate.confidence >= existing.confidence * 0.60f
+            }
+            if (containedIdx >= 0) {
+                val upgraded = candidate.copy(
+                    classId = if (kept[containedIdx].classId == CLASS_TEXT_BUBBLE) CLASS_TEXT_BUBBLE else candidate.classId,
+                    confidence = max(kept[containedIdx].confidence, candidate.confidence)
+                )
+                kept[containedIdx] = upgraded
+                continue
+            }
+
+            val overlapsExisting = kept.any { existing ->
+                computeIoU(existing, candidate) > 0.45f || containmentRatio(candidate, existing) > 0.65f
+            }
+            if (!overlapsExisting) {
+                kept.add(candidate)
+            }
+        }
+        return kept
+    }
+
+    /**
+     * Merges vertically stacked lines of a single horizontal narration sentence
+     * (e.g. "選べるのは、" + "どの地獄を生きるか、だけ。") or adjacent vertical narration columns
+     * so OCR and LLM translate the complete sentence once instead of duplicating fragments.
+     */
+    internal fun mergeAdjacentFreeTextLines(
+        boxes: List<RawDetectorBox>,
+        speechBubbles: List<RawDetectorBox> = emptyList()
+    ): List<RawDetectorBox> {
+        val fixedNonFree = boxes.filter { box ->
+            box.classId != CLASS_TEXT_FREE || speechBubbles.any { b -> containmentRatio(box, b) >= 0.45f }
+        }
+        val freeBoxes = boxes.filterNot { it in fixedNonFree }.toMutableList()
+        if (freeBoxes.size <= 1) return boxes
+
+        var changed = true
+        while (changed) {
+            changed = false
+            var i = 0
+            while (i < freeBoxes.size) {
+                var j = i + 1
+                var mergedCurrent = false
+                while (j < freeBoxes.size) {
+                    val a = freeBoxes[i]
+                    val b = freeBoxes[j]
+                    if (shouldMergeFreeTextPair(a, b, speechBubbles, fixedNonFree)) {
+                        freeBoxes[i] = RawDetectorBox(
+                            classId = CLASS_TEXT_FREE,
+                            confidence = max(a.confidence, b.confidence),
+                            ymin = min(a.ymin, b.ymin),
+                            xmin = min(a.xmin, b.xmin),
+                            ymax = max(a.ymax, b.ymax),
+                            xmax = max(a.xmax, b.xmax)
+                        )
+                        freeBoxes.removeAt(j)
+                        changed = true
+                        mergedCurrent = true
+                        break
+                    }
+                    j++
+                }
+                if (!mergedCurrent) i++
+            }
+        }
+        return fixedNonFree + freeBoxes
+    }
+
+    private fun shouldMergeFreeTextPair(
+        a: RawDetectorBox,
+        b: RawDetectorBox,
+        speechBubbles: List<RawDetectorBox>,
+        fixedDialogue: List<RawDetectorBox>
+    ): Boolean {
+        val union = RawDetectorBox(
+            classId = CLASS_TEXT_FREE,
+            confidence = max(a.confidence, b.confidence),
+            ymin = min(a.ymin, b.ymin),
+            xmin = min(a.xmin, b.xmin),
+            ymax = max(a.ymax, b.ymax),
+            xmax = max(a.xmax, b.xmax)
+        )
+        // Never merge across a speech bubble or unrelated dialogue box
+        if (speechBubbles.any { computeIoU(it, union) > 0.12f || containmentRatio(it, union) > 0.35f }) return false
+        if (fixedDialogue.any { computeIoU(it, union) > 0.12f || containmentRatio(it, union) > 0.35f }) return false
+
+        val aHoriz = a.width > a.height * 1.25f
+        val bHoriz = b.width > b.height * 1.25f
+        if (aHoriz && bHoriz) {
+            val minH = min(a.height, b.height).toFloat()
+            val maxH = max(a.height, b.height).toFloat()
+            if (maxH > minH * 1.9f) return false
+            val minW = min(a.width, b.width).toFloat()
+            val maxW = max(a.width, b.width).toFloat()
+            if (minW < maxW * 0.52f) return false
+
+            val overlapX = (min(a.xmax, b.xmax) - max(a.xmin, b.xmin)).coerceAtLeast(0).toFloat()
+            val alignedEdge = abs(a.xmin - b.xmin) <= 60 || abs(a.xmax - b.xmax) <= 60 || abs(a.centerX - b.centerX) <= 55
+            val gapY = max(a.ymin, b.ymin) - min(a.ymax, b.ymax)
+            return alignedEdge && (overlapX / minW) >= 0.45f && gapY <= minH * 0.65f
+        }
+
+        val aVert = a.height > a.width * 1.25f
+        val bVert = b.height > b.width * 1.25f
+        if (aVert && bVert) {
+            val minW = min(a.width, b.width).toFloat()
+            val maxW = max(a.width, b.width).toFloat()
+            if (maxW > minW * 1.9f) return false
+            val minH = min(a.height, b.height).toFloat()
+            val maxH = max(a.height, b.height).toFloat()
+            if (minH < maxH * 0.55f) return false
+
+            val overlapY = (min(a.ymax, b.ymax) - max(a.ymin, b.ymin)).coerceAtLeast(0).toFloat()
+            val alignedVert = abs(a.ymin - b.ymin) <= 60 || abs(a.ymax - b.ymax) <= 60 || abs(a.centerY - b.centerY) <= 55
+            val gapX = max(a.xmin, b.xmin) - min(a.xmax, b.xmax)
+            return alignedVert && (overlapY / minH) >= 0.50f && gapX <= minW * 0.65f
+        }
+        return false
     }
 
     /**

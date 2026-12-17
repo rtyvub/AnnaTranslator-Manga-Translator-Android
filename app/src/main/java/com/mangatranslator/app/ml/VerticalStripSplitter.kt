@@ -20,9 +20,20 @@ object VerticalStripSplitter {
     fun computeWindows(width: Int, height: Int): List<SliceWindow> {
         if (width <= 0 || height <= 0) return emptyList()
         val aspectRatio = height.toFloat() / width
-        // Standard manga pages (~1.4 ratio) don't need slicing
-        if (aspectRatio <= 1.9f) {
+        // Low-resolution or near-square pages fit comfortably inside a single 640x640 detector pass
+        if (aspectRatio <= 1.9f && (height < 900 || aspectRatio <= 1.32f)) {
             return listOf(SliceWindow(0, height, width, height))
+        }
+
+        // Dense portrait manga pages (e.g. 725x1024+) benefit from 2 overlapping vertical windows
+        // so vertical narration, subtext, and bottom lines retain sharp resolution in 640x640 crops.
+        if (aspectRatio <= 1.9f) {
+            val sliceH = (height * 0.64f).roundToInt().coerceAtLeast(1)
+            val secondStart = (height - sliceH).coerceAtLeast(0)
+            return listOf(
+                SliceWindow(0, sliceH, width, height),
+                SliceWindow(secondStart, sliceH, width, height)
+            ).distinctBy { it.yOffsetPx to it.sliceHeightPx }
         }
 
         val targetSliceHeight = (width * 1.45f).roundToInt().coerceIn(720, height)

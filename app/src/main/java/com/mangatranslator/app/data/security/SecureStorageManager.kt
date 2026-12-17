@@ -8,6 +8,7 @@ import com.mangatranslator.app.core.AppConstants
 import com.mangatranslator.app.domain.model.ApiProvider
 import com.mangatranslator.app.domain.model.AppThemeMode
 import com.mangatranslator.app.domain.model.ComicFontStyle
+import com.mangatranslator.app.domain.model.OmnibarSearchEngine
 import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ProgressEdge
 import com.mangatranslator.app.domain.model.ReadingDirectionMode
@@ -17,6 +18,17 @@ import com.mangatranslator.app.domain.model.SourceLanguage
 import com.mangatranslator.app.domain.model.ThinkingDepth
 import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.domain.model.TranslationQualityMode
+import com.mangatranslator.app.domain.model.TranslationTone
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class SavedBookmark(
+    val title: String,
+    val url: String,
+    val addedAtMs: Long = System.currentTimeMillis()
+)
 
 class SecureStorageManager(context: Context) {
 
@@ -37,17 +49,32 @@ class SecureStorageManager(context: Context) {
     }
 
     fun saveConfig(config: TranslationConfig) {
-        sharedPreferences.edit()
+        val mergedKeys = ApiProvider.entries.associateWith { p ->
+            when {
+                config.apiKeys.containsKey(p) -> config.apiKeys[p].orEmpty().trim()
+                p == config.provider -> config.apiKey.trim()
+                else -> sharedPreferences.getString(providerKeyPref(p), "").orEmpty()
+            }
+        }
+        val activeKey = mergedKeys[config.provider].orEmpty()
+        val effectiveTone = config.effectiveTone()
+
+        val editor = sharedPreferences.edit()
             .putString(KEY_PROVIDER, config.provider.name)
-            .putString(KEY_API_KEY, config.apiKey)
+            .putString(KEY_API_KEY, activeKey)
+            .putBoolean(KEY_KEYS_MIGRATED_V2, true)
+        ApiProvider.entries.forEach { p ->
+            editor.putString(providerKeyPref(p), mergedKeys[p].orEmpty())
+        }
+        editor
             .putString(KEY_MODEL_NAME, config.modelName)
             .putString(KEY_TARGET_LANG, config.targetLanguage)
             .putBoolean(KEY_TRANSLATE_SFX, config.sfxTranslationMode != SfxTranslationMode.OFF)
             .putString(KEY_SFX_MODE, config.sfxTranslationMode.name)
             .putFloat(KEY_BUDGET_LIMIT, config.monthlyBudgetLimitUsd.toFloat())
-            .putBoolean(KEY_MATURE, config.isMatureUncensored)
+            .putBoolean(KEY_MATURE, effectiveTone.isUncensored || config.isMatureUncensored)
             .putBoolean(KEY_HONORIFICS, config.preserveHonorifics)
-            .putString(KEY_GENRE_TONE, config.genreTone)
+            .putString(KEY_GENRE_TONE, effectiveTone.label)
             .putString(KEY_STORY_CONTEXT, config.storyContextHint)
             .putString(KEY_PROCESSING_MODE, config.processingMode.name)
             .putString(KEY_SOURCE_LANG, config.sourceLanguage.name)
@@ -76,6 +103,8 @@ class SecureStorageManager(context: Context) {
             .putBoolean(KEY_SMART_SCROLL_ENABLED, config.smartScrollEnabled)
             .putString(KEY_SMART_SCROLL_MODE, config.smartScrollMode.name)
             .putString(KEY_APP_THEME_MODE, config.appThemeMode.name)
+            .putBoolean(KEY_AUTO_SAVE_GALLERY, config.autoSaveToGallery)
+            .putString(KEY_SEARCH_ENGINE, config.omnibarSearchEngine.name)
             .apply()
     }
 
@@ -93,17 +122,41 @@ class SecureStorageManager(context: Context) {
             if (legacySfxBool) SfxTranslationMode.IMPORTANT_ONLY else SfxTranslationMode.OFF
         )
 
+        val migrated = sharedPreferences.getBoolean(KEY_KEYS_MIGRATED_V2, false)
+        val perProviderKeys = ApiProvider.entries.associateWith { p ->
+            sharedPreferences.getString(providerKeyPref(p), "").orEmpty().trim()
+        }.toMutableMap()
+
+        if (!migrated && perProviderKeys.values.all { it.isBlank() }) {
+            val legacyKey = sharedPreferences.getString(KEY_API_KEY, "").orEmpty().trim()
+            if (legacyKey.isNotBlank()) {
+                val guessedProvider = inferLegacyKeyProvider(legacyKey, provider)
+                perProviderKeys[guessedProvider] = legacyKey
+                sharedPreferences.edit()
+                    .putString(providerKeyPref(guessedProvider), legacyKey)
+                    .putBoolean(KEY_KEYS_MIGRATED_V2, true)
+                    .apply()
+            } else {
+                sharedPreferences.edit().putBoolean(KEY_KEYS_MIGRATED_V2, true).apply()
+            }
+        }
+        val activeApiKey = perProviderKeys[provider].orEmpty()
+        val storedToneRaw = sharedPreferences.getString(KEY_GENRE_TONE, TranslationTone.NATURAL_SCANLATION.label).orEmpty()
+        val storedMature = sharedPreferences.getBoolean(KEY_MATURE, false)
+        val normalizedTone = TranslationTone.fromConfig(storedToneRaw, storedMature)
+
         return TranslationConfig(
             provider = provider,
-            apiKey = sharedPreferences.getString(KEY_API_KEY, "").orEmpty(),
+            apiKey = activeApiKey,
+            apiKeys = perProviderKeys.toMap(),
             modelName = safeModel,
             targetLanguage = sharedPreferences.getString(KEY_TARGET_LANG, "English").orEmpty(),
             translateSfx = sfxMode != SfxTranslationMode.OFF,
             sfxTranslationMode = sfxMode,
             monthlyBudgetLimitUsd = sharedPreferences.getFloat(KEY_BUDGET_LIMIT, 5.0f).toDouble(),
-            isMatureUncensored = sharedPreferences.getBoolean(KEY_MATURE, false),
+            isMatureUncensored = normalizedTone.isUncensored,
             preserveHonorifics = sharedPreferences.getBoolean(KEY_HONORIFICS, true),
-            genreTone = sharedPreferences.getString(KEY_GENRE_TONE, "Scanlation Natural").orEmpty(),
+            genreTone = normalizedTone.label,
             storyContextHint = sharedPreferences.getString(KEY_STORY_CONTEXT, "").orEmpty(),
             processingMode = enumOrDefault(sharedPreferences.getString(KEY_PROCESSING_MODE, null), ProcessingMode.MOBILE_HYBRID),
             sourceLanguage = enumOrDefault(sharedPreferences.getString(KEY_SOURCE_LANG, null), SourceLanguage.AUTO),
@@ -132,9 +185,39 @@ class SecureStorageManager(context: Context) {
             incognitoMode = sharedPreferences.getBoolean(KEY_INCOGNITO_MODE, false),
             smartScrollEnabled = sharedPreferences.getBoolean(KEY_SMART_SCROLL_ENABLED, false),
             smartScrollMode = enumOrDefault(sharedPreferences.getString(KEY_SMART_SCROLL_MODE, null), SmartScrollMode.AUTO),
-            appThemeMode = enumOrDefault(sharedPreferences.getString(KEY_APP_THEME_MODE, null), AppThemeMode.SYSTEM)
+            appThemeMode = enumOrDefault(sharedPreferences.getString(KEY_APP_THEME_MODE, null), AppThemeMode.SYSTEM),
+            autoSaveToGallery = sharedPreferences.getBoolean(KEY_AUTO_SAVE_GALLERY, true),
+            omnibarSearchEngine = enumOrDefault(sharedPreferences.getString(KEY_SEARCH_ENGINE, null), OmnibarSearchEngine.GOOGLE)
         )
     }
+
+    fun loadBookmarks(): List<SavedBookmark> {
+        val raw = sharedPreferences.getString(KEY_BOOKMARKS_JSON, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            bookmarkJson.decodeFromString<List<SavedBookmark>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveBookmarks(bookmarks: List<SavedBookmark>) {
+        val raw = runCatching { bookmarkJson.encodeToString(bookmarks.take(24)) }.getOrDefault("[]")
+        sharedPreferences.edit().putString(KEY_BOOKMARKS_JSON, raw).apply()
+    }
+
+    private fun inferLegacyKeyProvider(key: String, fallback: ApiProvider): ApiProvider {
+        val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        return when {
+            key.startsWith("AIza") -> ApiProvider.GEMINI
+            key.endsWith(":fx") || uuidRegex.matches(key.removeSuffix(":fx")) -> ApiProvider.DEEPL
+            key.startsWith("sk-") -> ApiProvider.DEEPSEEK
+            else -> fallback
+        }
+    }
+
+    private fun providerKeyPref(provider: ApiProvider): String =
+        "${KEY_API_KEY_PREFIX}${provider.name.lowercase()}"
+
+    private val bookmarkJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     fun loadSeriesGlossary(seriesKey: String): String {
         if (seriesKey.isBlank()) return ""
@@ -179,6 +262,8 @@ class SecureStorageManager(context: Context) {
     companion object {
         private const val KEY_PROVIDER = "pref_api_provider"
         private const val KEY_API_KEY = "pref_api_key_encrypted"
+        private const val KEY_API_KEY_PREFIX = "pref_api_key_"
+        private const val KEY_KEYS_MIGRATED_V2 = "pref_keys_migrated_v2"
         private const val KEY_MODEL_NAME = "pref_model_name"
         private const val KEY_TARGET_LANG = "pref_target_lang"
         private const val KEY_TRANSLATE_SFX = "pref_translate_sfx"
@@ -215,6 +300,9 @@ class SecureStorageManager(context: Context) {
         private const val KEY_SMART_SCROLL_ENABLED = "pref_smart_scroll_enabled"
         private const val KEY_SMART_SCROLL_MODE = "pref_smart_scroll_mode"
         private const val KEY_APP_THEME_MODE = "pref_app_theme_mode"
+        private const val KEY_AUTO_SAVE_GALLERY = "pref_auto_save_gallery"
+        private const val KEY_SEARCH_ENGINE = "pref_search_engine"
+        private const val KEY_BOOKMARKS_JSON = "pref_bookmarks_json"
         private const val KEY_SERIES_GLOSSARY_PREFIX = "pref_series_glossary_"
     }
 }

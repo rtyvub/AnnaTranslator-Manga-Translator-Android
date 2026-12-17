@@ -2,11 +2,13 @@ package com.mangatranslator.app
 
 import com.mangatranslator.app.domain.model.ComicImageTarget
 import com.mangatranslator.app.domain.model.DomSyncStatus
+import com.mangatranslator.app.domain.model.OmnibarSearchEngine
 import com.mangatranslator.app.domain.model.SmartScrollMode
 import com.mangatranslator.app.domain.model.SourceImageState
 import com.mangatranslator.app.domain.model.TranslatedOutputState
 import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.domain.model.TranslationInputState
+import com.mangatranslator.app.ui.reader.ReaderViewModel
 import com.mangatranslator.app.webview.DetectedWebImage
 import com.mangatranslator.app.webview.WebChapterSessionFilter
 import com.mangatranslator.app.webview.WebChapterSnapshot
@@ -265,5 +267,27 @@ class WebWorkflowSyncTest {
         val readChB = WebChapterSessionFilter.deriveSeriesKey("https://reader.example.net/read/202")
         assertNotEquals(readChA, readChB)
         assertTrue(readChA.startsWith("webchapter:"))
+    }
+
+    @Test
+    fun omnibarResolverRoutesPlainQueriesToSearchEngineAndPreservesDomainsAndRejectsUnsafeSchemes() {
+        assertEquals(
+            "https://www.google.com/search?q=one+piece+manga",
+            ReaderViewModel.resolveNavigationTarget("one piece manga", OmnibarSearchEngine.GOOGLE)
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=solo+leveling",
+            ReaderViewModel.resolveNavigationTarget("solo leveling", OmnibarSearchEngine.DUCKDUCKGO)
+        )
+        assertEquals(
+            "https://pixiv.net",
+            ReaderViewModel.resolveNavigationTarget("pixiv.net", OmnibarSearchEngine.GOOGLE)
+        )
+        assertEquals(
+            "https://www.webtoons.com/en/fantasy",
+            ReaderViewModel.resolveNavigationTarget("https://www.webtoons.com/en/fantasy", OmnibarSearchEngine.GOOGLE)
+        )
+        assertEquals(null, ReaderViewModel.resolveNavigationTarget("file:///etc/passwd", OmnibarSearchEngine.GOOGLE))
+        assertEquals(null, ReaderViewModel.resolveNavigationTarget("javascript:alert(1)", OmnibarSearchEngine.GOOGLE))
     }
 }

@@ -32,7 +32,7 @@ class OnnxComicDetector(
 
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
     private var cachedSession: OrtSession? = null
-    private var sessionBuiltWithNnapi: Boolean = false
+    private var sessionBuiltWithXnnpack: Boolean = false
     private var cachedRequestedAccel: Boolean? = null
     private var activeAcceleratorLabel: String = "CPU"
 
@@ -56,9 +56,9 @@ class OnnxComicDetector(
     private fun getOrCreateSession(useHardwareAccel: Boolean): Pair<OrtSession, String> {
         cachedSession?.let { existing ->
             val canReuse = if (useHardwareAccel) {
-                cachedRequestedAccel == true || sessionBuiltWithNnapi
+                cachedRequestedAccel == true || sessionBuiltWithXnnpack
             } else {
-                !sessionBuiltWithNnapi
+                !sessionBuiltWithXnnpack
             }
             if (canReuse) {
                 cachedRequestedAccel = useHardwareAccel
@@ -72,21 +72,21 @@ class OnnxComicDetector(
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 
         if (useHardwareAccel) {
-            val nnapiAttempt = runCatching {
+            val xnnpackAttempt = runCatching {
                 val opts = OrtSession.SessionOptions().apply {
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                     setIntraOpNumThreads(threads)
-                    addNnapi()
+                    addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
                 }
                 env.createSession(modelBytes, opts)
             }.getOrNull()
 
-            if (nnapiAttempt != null) {
-                cachedSession = nnapiAttempt
-                sessionBuiltWithNnapi = true
+            if (xnnpackAttempt != null) {
+                cachedSession = xnnpackAttempt
+                sessionBuiltWithXnnpack = true
                 cachedRequestedAccel = true
-                activeAcceleratorLabel = "ONNX NNAPI+INT8"
-                return nnapiAttempt to activeAcceleratorLabel
+                activeAcceleratorLabel = "ONNX XNNPACK+INT8 (${threads}T)"
+                return xnnpackAttempt to activeAcceleratorLabel
             }
         }
 
@@ -97,7 +97,7 @@ class OnnxComicDetector(
         }
         val cpuSession = env.createSession(modelBytes, cpuOpts)
         cachedSession = cpuSession
-        sessionBuiltWithNnapi = false
+        sessionBuiltWithXnnpack = false
         cachedRequestedAccel = useHardwareAccel
         activeAcceleratorLabel = "ONNX CPU-INT8 (${threads}T)"
         return cpuSession to activeAcceleratorLabel
@@ -113,12 +113,12 @@ class OnnxComicDetector(
 
         val windows = VerticalStripSplitter.computeWindows(bitmap.width, bitmap.height)
         val allDetections = mutableListOf<RawDetectorBox>()
-        // Capture lower-confidence stylized floating SFX (CLASS_TEXT_FREE) alongside normal dialogue
-        val sfxFloorThreshold = min(confidenceThreshold, 0.23f)
+        // Capture lower-confidence free text, subtext, and stylized SFX (CLASS_TEXT_FREE) cleanly
+        val freeTextFloorThreshold = min(confidenceThreshold, 0.20f)
 
         for (window in windows) {
             val sliceBitmap = VerticalStripSplitter.cropWindow(bitmap, window)
-            val sliceDetections = runSingleInference(session, sliceBitmap, confidenceThreshold, sfxFloorThreshold)
+            val sliceDetections = runSingleInference(session, sliceBitmap, confidenceThreshold, freeTextFloorThreshold)
             if (sliceBitmap !== bitmap) {
                 sliceBitmap.recycle()
             }
@@ -245,7 +245,7 @@ class OnnxComicDetector(
     override fun close() {
         runCatching { cachedSession?.close() }
         cachedSession = null
-        sessionBuiltWithNnapi = false
+        sessionBuiltWithXnnpack = false
         cachedRequestedAccel = null
         synchronized(inferLock) {
             reusableInputCanvas = null

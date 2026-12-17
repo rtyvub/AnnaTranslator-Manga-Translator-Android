@@ -7,10 +7,13 @@ import com.mangatranslator.app.domain.model.ApiProvider
 import com.mangatranslator.app.domain.model.DetectedRegion
 import com.mangatranslator.app.domain.model.OcrTextBlock
 import com.mangatranslator.app.domain.model.ReadingOrder
+import com.mangatranslator.app.domain.model.SfxTranslationMode
 import com.mangatranslator.app.domain.model.SourceLanguage
 import com.mangatranslator.app.domain.model.TextType
 import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.domain.model.TranslationQualityMode
+import com.mangatranslator.app.domain.model.TranslationTone
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -51,6 +54,9 @@ class TextBatchTranslator(
         ignoreUnknownKeys = true
         isLenient = true
     }
+
+    private val deeplCustomInstructionsSupport = ConcurrentHashMap<String, Boolean>()
+    private val deeplFormalitySupport = ConcurrentHashMap<String, Boolean>()
 
     // Bounded cache avoiding duplicate AI API calls for unchanged batch prompts or identical recurring SFX
     private val batchResponseCache: MutableMap<String, Map<Int, TranslatedItem>> =
@@ -106,7 +112,8 @@ class TextBatchTranslator(
 
         val startNs = System.nanoTime()
         val prompt = buildTextOnlyPrompt(blocks, readingOrder, config, previousPageContext, seriesCastContext)
-        val batchCacheKey = "${config.provider.name}:${config.modelName}:${prompt.hashCode()}:${prompt.length}"
+        val tone = config.effectiveTone()
+        val batchCacheKey = "${config.provider.name}:${config.modelName}:${tone.name}:${prompt.hashCode()}:${prompt.length}"
 
         if (config.enableTranslationCache && !config.incognitoMode) {
             synchronized(batchResponseCache) {
@@ -204,7 +211,7 @@ class TextBatchTranslator(
     }
 
     private fun buildSfxCacheKey(block: OcrTextBlock, config: TranslationConfig): String {
-        return "${block.originalText.trim()}|${config.targetLanguage}|${config.genreTone}|${config.glossaryEntries.hashCode()}"
+        return "${block.originalText.trim()}|${config.targetLanguage}|${config.effectiveTone().name}|${config.glossaryEntries.hashCode()}"
     }
 
     /**
@@ -261,19 +268,7 @@ class TextBatchTranslator(
         previousPageContext: List<String>,
         seriesCastContext: String = ""
     ): String {
-        val ratingRule = if (config.isMatureUncensored) {
-            "RATING 18+: Uncensored. Keep raw profanity, crude slang, and adult nuances faithful."
-        } else {
-            "RATING ALL AGES: Keep language broadcast-safe without explicit profanity."
-        }
-        val honorificRule = if (config.preserveHonorifics) {
-            "HONORIFICS: Keep -san, -kun, -chan, -senpai, oppa, hyung, noona, gege, shifu, etc."
-        } else if (config.targetLanguage == "Hindi") {
-            "HONORIFICS: Localize into natural Hindi equivalents (like ji, bhai, didi, yaar, or natural tone)."
-        } else {
-            "HONORIFICS: Localize into natural English equivalents."
-        }
-
+        val tone = config.effectiveTone()
         val historyLimit = if (config.qualityMode == TranslationQualityMode.FAST) 12 else 18
         val trimmedContext = previousPageContext
             .map { it.trim() }
@@ -296,14 +291,20 @@ class TextBatchTranslator(
 
         val sfxBlocks = blocks.filter { it.textType == TextType.SFX }
         val sfxLexiconPart = SfxOnomatopoeiaLexicon.buildPromptHints(sfxBlocks)
-        val sfxRule = if (sfxBlocks.isNotEmpty()) {
-            "SFX_RULES: For type='sfx' items, translate Japanese/Korean/Chinese onomatopoeia & mimetics into vivid comic sound effects matching surrounding dialogue and action mood (e.g. 'THUMP!', 'RUMBLE…', 'CLATTER!', 'SILENCE…', NEVER explanatory text like 'sound of X'). If an SFX OCR token is garbled artwork noise you cannot recognize reliably, output '_UNCERTAIN_' instead of guessing."
-        } else ""
+        val sfxRule = when {
+            config.sfxTranslationMode == SfxTranslationMode.OFF ->
+                "SFX_RULES: Keep type='sfx' sound effects untouched unless unreadable, or output original SFX concisely."
+            sfxBlocks.isNotEmpty() ->
+                "SFX_RULES: Translate Japanese/Korean/Chinese onomatopoeia & mimetics (type='sfx') into vivid comic sound effects matching surrounding dialogue and action mood (e.g. 'THUMP!', 'RUMBLE…', 'CLATTER!', 'SILENCE…', NEVER explanatory text like 'sound of X'). Only output '_UNCERTAIN_' if a type='sfx' token is unreadable garbled symbols. For type='narration' or type='dialogue' items (titles, narrator boxes, credits, notes, whispered breaths/moans), NEVER output '_UNCERTAIN_'."
+            else ->
+                "SFX_RULES: Translate titles, credits, narrator lines, notes, and expressions accurately and concisely."
+        }
 
+        val baseAndTonePrompt = TranslationTonePrompts.buildLlmBasePrompt(config, sfxRule)
         val qualityInstructions = if (config.qualityMode == TranslationQualityMode.FAST) {
-            "Fix minor OCR spacing/typo noise from context. $genderRule $sfxRule $sfxLexiconPart"
+            "Fix minor OCR spacing/typo noise from context. $genderRule $sfxLexiconPart"
         } else {
-            "Analyze speaker relationships and flow between consecutive bubbles before phrasing. Keep character voices, terms, Japanese idioms, cultural references, emotional nuance, and humor natural rather than stiff literal output. Fix OCR noise using context. $genderRule $sfxRule $sfxLexiconPart"
+            "Analyze speaker relationships and flow between consecutive bubbles before phrasing. Keep character voices, terms, Japanese idioms, cultural references, emotional nuance, and humor natural rather than stiff literal output. Fix OCR noise using context. $genderRule $sfxLexiconPart"
         }
 
         val itemsJson = buildJsonArray {
@@ -322,13 +323,17 @@ class TextBatchTranslator(
             }
         }.toString()
 
-        val targetLangInstruction = if (config.targetLanguage == "Hindi") {
-            when (config.hindiStyle) {
-                "colloquial" -> "Translate these ordered comic lines (${readingOrder.name}) into natural conversational Hindi (Devanagari script). Preserve slang, informal expressions, insults, profanity, and emotional intensity faithfully without sanitizing strong dialogue; use natural Hinglish only where appropriate, and do not invent extra profanity not in the original."
-                else -> "Translate these ordered comic lines (${readingOrder.name}) into grammatically correct, natural everyday Hindi (Devanagari script). Preserve the original meaning and emotional tone without overly difficult or Sanskritized Hindi."
+        val targetLangHint = if (config.targetLanguage == "Hindi") {
+            when {
+                config.hindiStyle == "colloquial" || tone.isUncensored ->
+                    "Hindi style (${readingOrder.name}): Conversational Hindi/Hinglish in Devanagari preserving colloquial slang, insults, and intensity."
+                tone == TranslationTone.NATURAL_SCANLATION ->
+                    "Hindi style (${readingOrder.name}): Natural everyday Hindi/Hinglish in Devanagari script without overly stiff Sanskritized terms."
+                else ->
+                    "Hindi style (${readingOrder.name}): Natural everyday Hindi in Devanagari matching the selected tone."
             }
         } else {
-            "Translate these ordered comic lines (${readingOrder.name}) into natural ${config.targetLanguage} scanlation dialogue."
+            "Reading order: ${readingOrder.name}."
         }
 
         val glossaryTrackHint = "If new character names, nicknames, locations, or recurring terms appear, list them in \"g\":[{\"s\":\"source\",\"t\":\"translation\",\"note\":\"Male|Female\"}]. Set \"note\" to \"Male\" or \"Female\" ONLY when explicitly confirmed by clear CJK cues or dialogue; OMIT \"note\" if uncertain."
@@ -339,8 +344,8 @@ class TextBatchTranslator(
         }
 
         return listOf(
-            targetLangInstruction,
-            "$ratingRule $honorificRule TONE: ${config.genreTone}.",
+            baseAndTonePrompt,
+            targetLangHint,
             storyPart,
             glossaryPart,
             castPart,
@@ -353,6 +358,7 @@ class TextBatchTranslator(
 
     internal fun buildGeminiRequestJson(prompt: String, config: TranslationConfig): JsonObject {
         val modelSpec = ProviderRegistry.resolveModelSpec(ApiProvider.GEMINI, config.modelName)
+        val tone = config.effectiveTone()
         return buildJsonObject {
             putJsonArray("contents") {
                 add(buildJsonObject {
@@ -360,6 +366,9 @@ class TextBatchTranslator(
                         add(buildJsonObject { put("text", prompt) })
                     }
                 })
+            }
+            if (tone.isUncensored || config.isMatureUncensored) {
+                put("safetySettings", TranslationTonePrompts.buildGeminiSafetySettings())
             }
             putJsonObject("generationConfig") {
                 put("response_mime_type", "application/json")
@@ -483,15 +492,27 @@ class TextBatchTranslator(
                     return@executeCancellableWithRetry NetworkResult.Error(parseHttpError("Gemini", code, rawBody))
                 }
                 val root = jsonParser.parseToJsonElement(rawBody).jsonObject
-                val parts = root["candidates"]?.jsonArray?.firstOrNull()
-                    ?.jsonObject?.get("content")?.jsonObject
-                    ?.get("parts")?.jsonArray
+                val promptBlock = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.content
+                val firstCandidate = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                val finishReason = firstCandidate?.get("finishReason")?.jsonPrimitive?.content
+                val parts = firstCandidate?.get("content")?.jsonObject?.get("parts")?.jsonArray
                 // With thinking enabled, Gemini returns thought parts flagged with "thought": true before text parts
                 val text = parts?.lastOrNull { part ->
                     part.jsonObject["thought"]?.jsonPrimitive?.content != "true" &&
                         part.jsonObject["text"] != null
                 }?.jsonObject?.get("text")?.jsonPrimitive?.content
-                    ?: return@executeCancellableWithRetry NetworkResult.Error("Gemini returned empty translation output.")
+
+                if (text.isNullOrBlank()) {
+                    val blockReason = promptBlock ?: finishReason?.takeIf {
+                        it == "SAFETY" || it == "PROHIBITED_CONTENT" || it == "BLOCKLIST" || it == "RECITATION"
+                    }
+                    if (!blockReason.isNullOrBlank()) {
+                        return@executeCancellableWithRetry NetworkResult.Error(
+                            "[GEMINI_SAFETY_BLOCK] Gemini safety filter blocked this page ($blockReason). Try DeepSeek for explicit content."
+                        )
+                    }
+                    return@executeCancellableWithRetry NetworkResult.Error("Gemini returned empty translation output.")
+                }
 
                 NetworkResult.Success(parseBatchPayload(text))
             }
@@ -539,7 +560,9 @@ class TextBatchTranslator(
     internal fun buildDeepLRequestJson(
         blocks: List<OcrTextBlock>,
         config: TranslationConfig,
-        previousPageContext: List<String> = emptyList()
+        previousPageContext: List<String> = emptyList(),
+        includeCustomInstructions: Boolean = true,
+        includeFormality: Boolean = true
     ): JsonObject {
         val targetCode = if (config.targetLanguage == "Hindi") "HI" else "EN-US"
         val sourceCode = when (config.sourceLanguage) {
@@ -553,9 +576,23 @@ class TextBatchTranslator(
         } else {
             "prefer_quality_optimized"
         }
+        val tone = config.effectiveTone()
+        val bubblePackContext = blocks
+            .map { it.originalText.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString(" | ")
+            .take(380)
         val contextJoined = buildString {
-            if (config.storyContextHint.isNotBlank()) append(config.storyContextHint.trim()).append(". ")
-            if (previousPageContext.isNotEmpty()) append(previousPageContext.takeLast(5).joinToString(" "))
+            append(TranslationTonePrompts.deeplContextHint(tone))
+            if (config.storyContextHint.isNotBlank()) {
+                append(" Story: ").append(config.storyContextHint.trim()).append(".")
+            }
+            if (previousPageContext.isNotEmpty()) {
+                append(" Prior: ").append(previousPageContext.takeLast(5).joinToString(" ").take(240))
+            }
+            if (bubblePackContext.isNotBlank()) {
+                append(" Page bubbles: ").append(bubblePackContext)
+            }
         }.trim()
 
         return buildJsonObject {
@@ -565,8 +602,13 @@ class TextBatchTranslator(
             put("target_lang", targetCode)
             if (sourceCode != null) put("source_lang", sourceCode)
             put("model_type", modelType)
-            if (config.isMatureUncensored) put("formality", "prefer_less")
-            if (contextJoined.isNotBlank()) put("context", contextJoined.take(800))
+            if (includeFormality) {
+                put("formality", TranslationTonePrompts.deeplFormality(tone))
+            }
+            if (includeCustomInstructions && modelType == "prefer_quality_optimized") {
+                put("custom_instructions", TranslationTonePrompts.deeplInstructionJsonArray(tone))
+            }
+            if (contextJoined.isNotBlank()) put("context", contextJoined.take(950))
         }
     }
 
@@ -577,30 +619,68 @@ class TextBatchTranslator(
     ): NetworkResult<ParsedBatchPayload> {
         return try {
             val endpoint = ProviderRegistry.deeplTranslateUrl(config.apiKey)
-            val bodyJson = buildDeepLRequestJson(blocks, config, previousPageContext)
-            val req = Request.Builder()
-                .url(endpoint)
-                .addHeader("Authorization", "DeepL-Auth-Key ${config.apiKey.trim()}")
-                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-                .build()
+            val targetCode = if (config.targetLanguage == "Hindi") "HI" else "EN-US"
+            val capabilityCacheKey = "${config.apiKey.trim().hashCode()}:$targetCode"
+            var useCustomInstructions = deeplCustomInstructionsSupport[capabilityCacheKey] != false
+            var useFormality = deeplFormalitySupport[capabilityCacheKey] != false
 
-            client.executeCancellableWithRetry(req) { code, isSuccessful, rawBody ->
-                if (!isSuccessful) {
-                    return@executeCancellableWithRetry NetworkResult.Error(parseHttpError("DeepL", code, rawBody))
-                }
-                val root = jsonParser.parseToJsonElement(rawBody).jsonObject
-                val translations = root["translations"]?.jsonArray
-                    ?: return@executeCancellableWithRetry NetworkResult.Error("DeepL returned no translations array.")
-                val out = mutableMapOf<Int, TranslatedItem>()
-                blocks.forEachIndexed { idx, block ->
-                    val translated = translations.getOrNull(idx)
-                        ?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty().trim()
-                    if (translated.isNotBlank()) {
-                        out[block.id] = TranslatedItem(id = block.id, englishText = translated)
+            suspend fun executeDeepLAttempt(): Pair<NetworkResult<ParsedBatchPayload>, String?> {
+                val bodyJson = buildDeepLRequestJson(
+                    blocks = blocks,
+                    config = config,
+                    previousPageContext = previousPageContext,
+                    includeCustomInstructions = useCustomInstructions,
+                    includeFormality = useFormality
+                )
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("Authorization", "DeepL-Auth-Key ${config.apiKey.trim()}")
+                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                var capturedRejectBody: String? = null
+                val res = client.executeCancellableWithRetry(req) { code, isSuccessful, rawBody ->
+                    if (!isSuccessful) {
+                        if (code == 400 || code == 403) {
+                            capturedRejectBody = rawBody
+                        }
+                        return@executeCancellableWithRetry NetworkResult.Error(parseHttpError("DeepL", code, rawBody))
                     }
+                    val root = jsonParser.parseToJsonElement(rawBody).jsonObject
+                    val translations = root["translations"]?.jsonArray
+                        ?: return@executeCancellableWithRetry NetworkResult.Error("DeepL returned no translations array.")
+                    val out = mutableMapOf<Int, TranslatedItem>()
+                    blocks.forEachIndexed { idx, block ->
+                        val translated = translations.getOrNull(idx)
+                            ?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty().trim()
+                        if (translated.isNotBlank()) {
+                            out[block.id] = TranslatedItem(id = block.id, englishText = translated)
+                        }
+                    }
+                    NetworkResult.Success(ParsedBatchPayload(out, emptyList()))
                 }
-                NetworkResult.Success(ParsedBatchPayload(out, emptyList()))
+                return res to capturedRejectBody
             }
+
+            val (firstRes, rejectBody) = executeDeepLAttempt()
+            if (firstRes is NetworkResult.Error && rejectBody != null) {
+                val lowerErr = rejectBody.lowercase()
+                var changed = false
+                if (useCustomInstructions && ("custom_instructions" in lowerErr || "model_type" in lowerErr)) {
+                    deeplCustomInstructionsSupport[capabilityCacheKey] = false
+                    useCustomInstructions = false
+                    changed = true
+                }
+                if (useFormality && "formality" in lowerErr) {
+                    deeplFormalitySupport[capabilityCacheKey] = false
+                    useFormality = false
+                    changed = true
+                }
+                if (changed) {
+                    return executeDeepLAttempt().first
+                }
+            }
+            firstRes
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -615,11 +695,7 @@ class TextBatchTranslator(
     ): JsonObject {
         val cleanModel = modelId.trim().ifBlank { "mayura:v1" }
         val targetCode = if (config.targetLanguage == "Hindi") "hi-IN" else "en-IN"
-        val sarvamMode = when {
-            "sarvam-translate" in cleanModel.lowercase() -> "formal"
-            config.hindiStyle == "colloquial" || config.isMatureUncensored -> "modern-colloquial"
-            else -> "classic-colloquial"
-        }
+        val sarvamMode = TranslationTonePrompts.sarvamMode(cleanModel, config)
         return buildJsonObject {
             put("input", inputText.take(980))
             put("source_language_code", "auto")
