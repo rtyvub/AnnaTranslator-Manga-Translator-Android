@@ -141,7 +141,7 @@ object ClipboardImageHelper {
         return sample
     }
 
-    private fun decodeUriSafely(context: Context, uri: Uri): Bitmap? {
+    internal fun decodeUriSafely(context: Context, uri: Uri): Bitmap? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
             ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -164,6 +164,17 @@ object ClipboardImageHelper {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, opts)
             }
+        }
+    }
+
+    internal fun readImageBytes(stream: java.io.InputStream): ByteArray? {
+        val buffer = ByteArray(32 * 1024)
+        val output = java.io.ByteArrayOutputStream()
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) return output.toByteArray()
+            if (output.size() + count > 24 * 1024 * 1024) return null
+            output.write(buffer, 0, count)
         }
     }
 

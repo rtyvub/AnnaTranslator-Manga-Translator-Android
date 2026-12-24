@@ -35,17 +35,17 @@ object ProviderRegistry {
             ModelSpec(
                 id = AppConstants.FAST_GEMINI_MODEL,
                 displayName = "Gemini 3.5 Flash-Lite",
-                note = "Default · Fastest & highest free quota (15 RPM / 500 RPD)",
+                note = "Fast translation. Quotas depend on your account.",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.GEMINI_THINKING_LEVEL,
                 supportsVision = true,
-                inputUsdPerMillion = 0.05,
-                outputUsdPerMillion = 0.20
+                inputUsdPerMillion = 0.30,
+                outputUsdPerMillion = 2.50
             ),
             ModelSpec(
                 id = AppConstants.FLASH_GEMINI_MODEL,
                 displayName = "Gemini 3.8 Flash",
-                note = "Balanced speed & accuracy (Free tier: 5 RPM / 20 RPD)",
+                note = "Balanced speed and accuracy",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.GEMINI_THINKING_LEVEL,
                 supportsVision = true,
@@ -66,18 +66,18 @@ object ProviderRegistry {
         ApiProvider.DEEPSEEK to listOf(
             ModelSpec(
                 id = AppConstants.DEFAULT_DEEPSEEK_MODEL,
-                displayName = "DeepSeek Chat",
-                note = "Fast CJK & Hindi dialogue translation ($0.15/M uncached)",
-                supportsThinking = false,
-                thinkingProtocol = ThinkingProtocol.NONE,
+                displayName = "DeepSeek Flash",
+                note = "Fast dialogue translation with optional thinking",
+                supportsThinking = true,
+                thinkingProtocol = ThinkingProtocol.DEEPSEEK_REASONING_MODEL,
                 supportsVision = false,
                 inputUsdPerMillion = 0.15,
                 outputUsdPerMillion = 0.60
             ),
             ModelSpec(
-                id = "deepseek-reasoner",
-                displayName = "DeepSeek Reasoner (CoT)",
-                note = "Native Chain-of-Thought for difficult dialogue ($0.66/M uncached)",
+                id = "deepseek-v4-pro",
+                displayName = "DeepSeek V4 Pro",
+                note = "Complex dialogue with optional thinking",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.DEEPSEEK_REASONING_MODEL,
                 supportsVision = false,
@@ -153,7 +153,7 @@ object ProviderRegistry {
                 )
             }
             ApiProvider.DEEPSEEK -> {
-                val isReasoner = "reasoner" in lower || "v4-pro" in lower || "r1" in lower
+                val isReasoner = lower in setOf("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")
                 ModelSpec(
                     id = modelId,
                     displayName = modelId,

@@ -36,6 +36,14 @@ class TypesettingLayoutPlannerTest {
 
     private val planner = TypesettingLayoutPlanner(fakeMeasurer)
 
+    @Test fun turkishLettersStayInReadingOrder() {
+        val text = "seni ışık çığ öpüş"
+        val box = DetectedRegion(1, listOf(50, 50, 600, 950), "", text)
+        val plan = planner.planPage(800, 1200, listOf(box), true, "Turkish").single()
+        assertEquals("SENİ IŞIK ÇIĞ ÖPÜŞ", plan.lines.joinToString(" "))
+    }
+
+
     @Test
     fun `never splits long English word Finishing mid-word inside narrow bubble`() {
         val narrowBubble = DetectedRegion(

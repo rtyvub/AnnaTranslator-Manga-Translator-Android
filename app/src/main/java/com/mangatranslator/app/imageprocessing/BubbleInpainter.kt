@@ -98,13 +98,6 @@ class BubbleInpainter {
         return resultBitmap to updatedRegions
     }
 
-    /**
-     * Backward-compatible wrapper preserving earlier signature.
-     */
-    fun inpaintBubbles(sourceBitmap: Bitmap, regions: List<DetectedRegion>): Bitmap {
-        return inpaintRegions(sourceBitmap, regions).first
-    }
-
     private fun compositePatch(canvas: Canvas, rawPatch: String, targetRect: Rect): Boolean {
         return try {
             val pureB64 = rawPatch.substringAfter("base64,", rawPatch)

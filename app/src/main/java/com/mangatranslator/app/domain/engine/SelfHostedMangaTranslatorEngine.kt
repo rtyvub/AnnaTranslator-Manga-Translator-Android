@@ -1,10 +1,7 @@
 package com.mangatranslator.app.domain.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Rect
-import android.util.Base64
+import com.mangatranslator.app.data.export.ClipboardImageHelper
 import com.mangatranslator.app.core.LanSecurityInterceptor
 import com.mangatranslator.app.core.NetworkResult
 import com.mangatranslator.app.core.executeCancellable
@@ -63,7 +60,7 @@ class SelfHostedMangaTranslatorEngine(
 
     suspend fun testServerConnection(serverUrl: String): NetworkResult<String> = withContext(Dispatchers.IO) {
         val baseUrl = normalizeBaseUrl(serverUrl)
-            ?: return@withContext NetworkResult.Error("Invalid server URL. Example: http://192.168.1.100:5003")
+            ?: return@withContext NetworkResult.Error("Invalid server URL. Example: http://127.0.0.1:5003")
 
         val startNs = System.nanoTime()
         try {
@@ -140,13 +137,15 @@ class SelfHostedMangaTranslatorEngine(
                 }
 
                 if (useDirectImageMode) {
-                    val bytes = resp.body?.bytes()
-                        ?: return@executeCancellable NetworkResult.Error("PC GPU Backend returned empty image.")
-                    val rendered = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val bytes = resp.body?.byteStream()?.use { ClipboardImageHelper.readImageBytes(it) }
+                        ?: return@executeCancellable NetworkResult.Error("PC GPU Backend returned an empty or oversized image.")
+                    val rendered = ClipboardImageHelper.decodeBytesCompat(bytes)
                         ?: return@executeCancellable NetworkResult.Error("Could not decode server-rendered PNG.")
                     return@executeCancellable NetworkResult.Success(
                         ServerTranslationResult(
-                            response = PageTranslationResponse(ReadingOrder.RTL, emptyList()),
+                            response = PageTranslationResponse(com.mangatranslator.app.ml.ReadingOrderSorter.determineReadingOrder(
+                                bitmap.width, bitmap.height, config.sourceLanguage, readingDirectionMode = config.readingDirectionMode
+                            ), emptyList()),
                             preRenderedBitmap = rendered,
                             serverMs = serverMs,
                             isDirectRenderedImage = true
@@ -161,6 +160,9 @@ class SelfHostedMangaTranslatorEngine(
                         preferredTargetKey = mapTargetLangCode(config.targetLanguage),
                         sourceLanguage = config.sourceLanguage
                     )
+                    if (parsed.blocks.isEmpty() || parsed.blocks.any { it.englishTranslation.isBlank() }) {
+                        return@executeCancellable NetworkResult.Error("The PC did not return a complete translation in the selected language.")
+                    }
                     return@executeCancellable NetworkResult.Success(
                         ServerTranslationResult(
                             response = parsed,
@@ -182,8 +184,9 @@ class SelfHostedMangaTranslatorEngine(
      * Builds JSON matching `manga_translator/config.py` (`Config` Pydantic model).
      */
     fun buildMitConfigJson(bitmap: Bitmap, config: TranslationConfig): String {
-        val rtl = config.sourceLanguage != SourceLanguage.KOREAN &&
-            (bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1) < 1.9f)
+        val rtl = com.mangatranslator.app.ml.ReadingOrderSorter.determineReadingOrder(
+            bitmap.width, bitmap.height, config.sourceLanguage, readingDirectionMode = config.readingDirectionMode
+        ) == ReadingOrder.RTL
         val obj = buildJsonObject {
             putJsonObject("detector") {
                 put("detector", config.selfHostedDetector.ifBlank { "ctd" })
@@ -204,7 +207,7 @@ class SelfHostedMangaTranslatorEngine(
             putJsonObject("render") {
                 put("renderer", "default")
                 put("rtl", rtl)
-                put("uppercase", true)
+                put("uppercase", config.allCapsEnglish)
             }
         }
         return obj.toString()
@@ -240,8 +243,6 @@ class SelfHostedMangaTranslatorEngine(
 
             val textMap = item["text"]?.jsonObject
             val translated = textMap?.get(preferredTargetKey)?.jsonPrimitive?.content
-                ?: textMap?.entries?.firstOrNull { !it.key.equals("JPN", true) && !it.key.equals("KOR", true) && !it.key.equals("CHS", true) }?.value?.jsonPrimitive?.content
-                ?: textMap?.values?.firstOrNull()?.jsonPrimitive?.content
                 ?: ""
             val original = textMap?.entries?.firstOrNull {
                 it.key.equals("JPN", true) || it.key.equals("KOR", true) || it.key.equals("CHS", true) || it.key.equals("CHT", true)
@@ -280,30 +281,13 @@ class SelfHostedMangaTranslatorEngine(
         return PageTranslationResponse(readingOrder = order, blocks = regions)
     }
 
-    /**
-     * Composites a base64 PNG patch returned by `manga-image-translator` onto the target canvas.
-     */
-    fun applyServerPatchIfPresent(canvas: Canvas, region: DetectedRegion, targetRect: Rect): Boolean {
-        val raw = region.serverInpaintedPatchBase64 ?: return false
-        return try {
-            val b64 = raw.substringAfter("base64,", raw)
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val patch = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
-            canvas.drawBitmap(patch, null, targetRect, null)
-            patch.recycle()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private fun mapTargetLangCode(lang: String): String {
         return when (lang.trim().lowercase()) {
             "english", "en", "eng" -> "ENG"
             "japanese", "ja", "jpn" -> "JPN"
             "korean", "ko", "kor" -> "KOR"
             "chinese", "zh", "chs" -> "CHS"
-            else -> "ENG"
+            else -> error("Unsupported PC target language: $lang")
         }
     }
 

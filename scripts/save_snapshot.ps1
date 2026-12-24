@@ -15,7 +15,7 @@ if (Test-Path $GradleFile) {
 
 $SafeLabel = ($Label -replace '[^a-zA-Z0-9._-]', '-').Trim('-')
 if ([string]::IsNullOrWhiteSpace($SafeLabel)) { $SafeLabel = "snapshot" }
-$Timestamp = Get-Date -Format "yyyy-MM-dd_HHmm"
+$Timestamp = Get-Date -Format "yyyy-MM-dd_HHmmss_fff"
 $ReleaseRoot = Join-Path $ProjectRoot "releases"
 $TargetDir = Join-Path $ReleaseRoot "${Timestamp}_AnnaTranslator-v$VersionName-$SafeLabel"
 
@@ -27,9 +27,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $SrcZipPath = Join-Path $TargetDir "${Timestamp}_AnnaTranslator-v$VersionName-$SafeLabel-src.zip"
 $ExcludedTopDirs = @(".gradle", ".kotlin", "releases", ".git", ".idea")
-$ExcludedRelPrefixes = @("app\build\", "app\build")
+$ExcludedRelPrefixes = @("app\build\", "build\")
 $ExcludedFileNames = @("local.properties", "keystore.properties")
-$ExcludedExtensions = @(".jks", ".keystore", ".p12")
+$ExcludedExtensions = @(".jks", ".keystore", ".p12", ".pem", ".key")
 
 if (Test-Path $SrcZipPath) { Remove-Item $SrcZipPath -Force }
 $zip = [System.IO.Compression.ZipFile]::Open($SrcZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
@@ -78,6 +78,12 @@ if (-not $SkipApks) {
         Copy-Item $DebugApk $DestDebug -Force
         $hash = (Get-FileHash $DestDebug -Algorithm SHA256).Hash
         $ManifestLines += "DebugAPK: $(Split-Path -Leaf $DestDebug) ($( (Get-Item $DestDebug).Length ) bytes) SHA256=$hash"
+    }
+    $SignedApk = Join-Path $ProjectRoot "app\build\outputs\apk\release\app-release.apk"
+    if (Test-Path $SignedApk) {
+        $DestSigned = Join-Path $TargetDir "${Timestamp}_AnnaTranslator-v$VersionName-$SafeLabel-release.apk"
+        Copy-Item $SignedApk $DestSigned
+        $ManifestLines += "SignedAPK: $(Split-Path -Leaf $DestSigned) SHA256=$((Get-FileHash $DestSigned -Algorithm SHA256).Hash)"
     }
     if (Test-Path $ReleaseApk) {
         $DestRel = Join-Path $TargetDir "${Timestamp}_AnnaTranslator-v$VersionName-$SafeLabel-release-unsigned.apk"

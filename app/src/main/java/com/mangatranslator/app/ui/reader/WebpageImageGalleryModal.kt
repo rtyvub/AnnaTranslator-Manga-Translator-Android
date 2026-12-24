@@ -48,6 +48,7 @@ fun WebpageImageGalleryModal(
     failedIds: List<String>,
     currentRefererUrl: String?,
     webViewUserAgent: String?,
+    privateMode: Boolean,
     onToggleSelect: (String) -> Unit,
     onSelectAllRemaining: () -> Unit,
     onClearSelection: () -> Unit,
@@ -181,6 +182,7 @@ fun WebpageImageGalleryModal(
                         target.translatedDataUri,
                         target.originalSrc,
                         currentRefererUrl,
+                    privateMode,
                         webViewUserAgent
                     ) {
                         val localFile = renderedFilePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
@@ -188,7 +190,7 @@ fun WebpageImageGalleryModal(
                             ?: (if (target.isTranslated) target.translatedDataUri else null)
                             ?: target.originalSrc
                         val urlStr = dataModel as? String
-                        val cookie = if (urlStr != null && urlStr.startsWith("http")) {
+                        val cookie = if (!privateMode && urlStr != null && urlStr.startsWith("http")) {
                             runCatching { CookieManager.getInstance().getCookie(urlStr) }.getOrNull()
                         } else {
                             null
@@ -197,6 +199,10 @@ fun WebpageImageGalleryModal(
                             .data(dataModel)
                             .crossfade(true)
                             .apply {
+                            if (privateMode) {
+                                diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                                memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                            }
                                 if (!cookie.isNullOrBlank()) addHeader("Cookie", cookie)
                                 currentRefererUrl?.takeIf { it.startsWith("http") }?.let { addHeader("Referer", it) }
                                 webViewUserAgent?.takeIf { it.isNotBlank() }?.let { addHeader("User-Agent", it) }

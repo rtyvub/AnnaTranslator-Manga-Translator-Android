@@ -107,6 +107,10 @@
         ".grid-items"
     ].join(", ");
 
+    function chapterLocation(url) {
+        return url.replace(/#(?!\/).*$/, "");
+    }
+
     function normalizeChapterUrl(rawUrl) {
         if (!rawUrl) return "";
         try {
@@ -116,16 +120,16 @@
             const keepHash = u.hash && u.hash.startsWith("#/") ? u.hash : "";
             const path = u.pathname.replace(/\/+$/, "") || "";
             const query = u.search ? u.search : "";
-            return (u.origin + path + query + keepHash).toLowerCase();
+            return u.origin + path + query + keepHash;
         } catch (e) {
-            return rawUrl.split("#")[0].replace(/\/+$/, "").toLowerCase();
+            return chapterLocation(rawUrl).replace(/\/+$/, "");
         }
     }
 
     const bridgeState = window.__mangaBridgeState || {
         hooksInstalled: false,
         chapterUrl: normalizeChapterUrl(window.location.href),
-        rawPageUrl: (window.location.href || "").split("#")[0],
+        rawPageUrl: chapterLocation(window.location.href || ""),
         chapterEpoch: 1,
         imageCounter: 0,
         lastEmitSignature: "",
@@ -154,7 +158,16 @@
             images: images
         };
         const jsonStr = JSON.stringify(payload);
-        if (typeof window.AndroidMangaBridge.onChapterSnapshot === "function") {
+        const bridge = window.AndroidMangaBridge;
+        const chunkSize = 512000;
+        if (jsonStr.length > 8000000 && typeof bridge.onSnapshotTooLarge === "function") {
+            bridge.onSnapshotTooLarge();
+        } else if (jsonStr.length > chunkSize && typeof bridge.onSnapshotChunk === "function") {
+            const count = Math.ceil(jsonStr.length / chunkSize);
+            for (let i = 0; i < count; i++) {
+                bridge.onSnapshotChunk(i, count, jsonStr.slice(i * chunkSize, (i + 1) * chunkSize));
+            }
+        } else if (typeof bridge.onChapterSnapshot === "function") {
             window.AndroidMangaBridge.onChapterSnapshot(jsonStr);
         } else if (!isReset && images.length > 0 && typeof window.AndroidMangaBridge.onImagesDetected === "function") {
             window.AndroidMangaBridge.onImagesDetected(JSON.stringify(images));
@@ -162,7 +175,7 @@
     }
 
     window.mangaResetChapterSession = function (nextRawUrl) {
-        const effectiveRaw = (nextRawUrl || window.location.href || "").split("#")[0];
+        const effectiveRaw = chapterLocation(nextRawUrl || window.location.href || "");
         bridgeState.chapterEpoch += 1;
         bridgeState.chapterUrl = normalizeChapterUrl(effectiveRaw);
         bridgeState.rawPageUrl = effectiveRaw;
@@ -179,7 +192,7 @@
             window.mangaResetChapterSession(window.location.href);
             return true;
         }
-        bridgeState.rawPageUrl = (window.location.href || "").split("#")[0];
+        bridgeState.rawPageUrl = chapterLocation(window.location.href || "");
         return false;
     }
 
@@ -482,7 +495,7 @@
             el: canvasEl,
             isCanvas: true,
             bestSrc: dataUrl,
-            candidates: [dataUrl],
+            candidates: [],
             width: w,
             height: h,
             naturalW: w,
@@ -604,7 +617,7 @@
             snapshotItems.push({
                 id: id,
                 src: transferableSrc,
-                candidates: item.candidates.slice(0, 6),
+                candidates: item.candidates.filter(url => !url.startsWith("data:")).slice(0, 6),
                 pageUrl: bridgeState.rawPageUrl,
                 width: item.width,
                 height: item.height,

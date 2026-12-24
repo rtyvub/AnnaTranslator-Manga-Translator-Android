@@ -25,8 +25,8 @@ object PdfExporter {
         onPageProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val validFiles = imagePaths.mapNotNull { path ->
-                File(path).takeIf { it.exists() && it.length() > 0 }
+            val validFiles = imagePaths.map { path ->
+                File(path).also { check(it.isFile && it.length() > 0) { "Page unavailable. Translate the missing page again." } }
             }
             if (validFiles.isEmpty()) {
                 throw IllegalStateException("No translated page images found to export.")
@@ -55,8 +55,8 @@ object PdfExporter {
                         val origH = bounds.outHeight.takeIf { it > 0 } ?: bmp.height
                         val origMax = max(origW, origH).coerceAtLeast(1)
                         val scale = if (origMax > maxPageDim) maxPageDim / origMax else 1f
-                        val pageW = (origW * scale).roundToInt().coerceAtLeast(100)
-                        val pageH = (origH * scale).roundToInt().coerceAtLeast(100)
+                        val pageW = (origW * scale).roundToInt().coerceAtLeast(1)
+                        val pageH = (origH * scale).roundToInt().coerceAtLeast(1)
 
                         val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
                         val page = pdfDoc.startPage(pageInfo)

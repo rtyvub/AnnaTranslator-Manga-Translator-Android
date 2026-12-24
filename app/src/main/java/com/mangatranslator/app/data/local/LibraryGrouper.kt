@@ -187,7 +187,8 @@ object LibraryGrouper {
     }
 
     internal fun normalizeWebChapterUrl(rawUrl: String): String {
-        return rawUrl.substringBefore('#').trimEnd('/')
+        return if (rawUrl.substringAfter('#', "").startsWith('/')) rawUrl
+        else rawUrl.substringBefore('#').trimEnd('/')
     }
 
     internal fun extractNumericSuffix(title: String): Int? {

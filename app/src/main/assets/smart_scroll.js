@@ -279,7 +279,7 @@
         }
 
         const myEpoch = (state.streamEpoch = (state.streamEpoch || 0) + 1);
-        const targetPageUrl = location.href.split("#")[0];
+        const targetPageUrl = location.href.replace(/#(?!\/).*$/, "");
 
         function triggerNextSlot(slot, nextIndex) {
             if (!slot || slot.dataset.nextTriggered === "1") return;
@@ -288,7 +288,7 @@
         }
 
         function loadSlot(index, retries) {
-            if (!state.enabled || myEpoch !== state.streamEpoch || location.href.split("#")[0] !== targetPageUrl) return;
+            if (!state.enabled || myEpoch !== state.streamEpoch || location.href.replace(/#(?!\/).*$/, "") !== targetPageUrl) return;
             if (!document.getElementById(ROOT_ID) || index >= slots.length) return;
             const slot = slots[index];
             if (!slot) return;

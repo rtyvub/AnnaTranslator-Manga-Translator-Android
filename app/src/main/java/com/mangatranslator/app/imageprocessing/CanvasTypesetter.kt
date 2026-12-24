@@ -108,7 +108,8 @@ class CanvasTypesetter {
             pageWidth = outputBitmap.width,
             pageHeight = outputBitmap.height,
             regions = regions,
-            allCapsEnglish = config?.allCapsEnglish ?: true
+            allCapsEnglish = config?.allCapsEnglish ?: true,
+            targetLanguage = config?.targetLanguage ?: "English"
         )
         if (plans.isEmpty()) return outputBitmap
 
@@ -161,6 +162,7 @@ class CanvasTypesetter {
             val drawWidth = plan.targetWidth + 2
             val fillLayout = StaticLayout.Builder.obtain(wrappedText, 0, wrappedText.length, textPaint, drawWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
                 .setLineSpacing(0f, plan.lineSpacingMult)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
@@ -169,6 +171,7 @@ class CanvasTypesetter {
 
             val strokeLayout = StaticLayout.Builder.obtain(wrappedText, 0, wrappedText.length, strokePaint, drawWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
                 .setLineSpacing(0f, plan.lineSpacingMult)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)

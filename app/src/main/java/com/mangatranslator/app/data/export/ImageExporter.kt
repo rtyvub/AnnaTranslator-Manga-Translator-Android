@@ -75,17 +75,24 @@ object ImageExporter {
     suspend fun saveInternalPng(
         context: Context,
         bitmap: Bitmap,
-        prefix: String
+        prefix: String,
+        temporary: Boolean = false
     ): String = withContext(Dispatchers.IO) {
-        val dir = File(context.filesDir, "translations").apply { mkdirs() }
+        val dir = (if (temporary) File(context.cacheDir, "doc_renders")
+            else File(context.filesDir, "translations")).apply { mkdirs() }
         val seq = fileSequence.incrementAndGet()
         val file = File(dir, "${prefix}_${System.currentTimeMillis()}_$seq.png")
-        FileOutputStream(file).use { out ->
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                throw IllegalStateException("Failed to write PNG: ${file.name}")
+        try {
+            FileOutputStream(file).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("Failed to write PNG: ${file.name}")
+                }
             }
+            file.absolutePath
+        } catch (e: Exception) {
+            file.delete()
+            throw e
         }
-        file.absolutePath
     }
 
     suspend fun exportToGallery(

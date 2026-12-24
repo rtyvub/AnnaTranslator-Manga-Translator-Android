@@ -9,12 +9,12 @@ object AppConstants {
     const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
     const val FAST_GEMINI_MODEL = "gemini-3.5-flash-lite"
     const val FLASH_GEMINI_MODEL = "gemini-3.8-flash"
-    const val DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+    const val DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
     const val DEFAULT_DEEPL_MODEL = "deepl-next-gen"
     const val DEFAULT_SARVAM_MODEL = "mayura:v1"
 
     // Self-hosted manga-image-translator defaults
-    const val DEFAULT_SELF_HOSTED_URL = "http://192.168.1.100:5003"
+    const val DEFAULT_SELF_HOSTED_URL = "http://127.0.0.1:5003"
 
     // Official API Key portal URLs
     const val GEMINI_API_PORTAL = "https://aistudio.google.com/app/apikey"

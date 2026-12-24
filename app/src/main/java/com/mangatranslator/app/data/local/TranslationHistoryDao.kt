@@ -9,7 +9,11 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TranslationHistoryDao {
-    @Query("SELECT * FROM translation_history ORDER BY timestamp DESC")
+    // Keep OCR payloads out of the scrolling Library. Fetch the complete row when editing.
+    @Query("""SELECT id, sourceUrl, sourceHash, pageTitle, backendMode, modelName, readingOrder, regionCount,
+        '' AS regionsJson, originalImagePath, inpaintedImagePath, renderedImagePath, detectMs, ocrMs,
+        translateMs, inpaintMs, renderMs, totalMs, timestamp, sessionGroup, pageOrder
+        FROM translation_history ORDER BY timestamp DESC, id DESC""")
     fun observeAll(): Flow<List<TranslationHistoryEntity>>
 
     @Query("SELECT * FROM translation_history WHERE id = :id LIMIT 1")
@@ -22,7 +26,7 @@ interface TranslationHistoryDao {
     suspend fun insert(entity: TranslationHistoryEntity): Long
 
     @Update
-    suspend fun update(entity: TranslationHistoryEntity)
+    suspend fun update(entity: TranslationHistoryEntity): Int
 
     @Query("DELETE FROM translation_history WHERE id = :id")
     suspend fun deleteById(id: Long)

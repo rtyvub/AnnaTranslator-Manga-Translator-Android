@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Modular pure-text contextual translator used by the Split Mobile Pipeline and single-bubble re-translation.
- * Supports Gemini, Groq, OpenRouter, DeepSeek, and OpenAI with genuine native thinking/reasoning parameters
+ * Supports Gemini, DeepSeek, DeepL and Sarvam with provider-specific options
  * when supported by the chosen model, glossary enforcement, and safe coroutine HTTP cancellation.
  */
 class TextBatchTranslator(
@@ -58,18 +58,13 @@ class TextBatchTranslator(
     private val deeplCustomInstructionsSupport = ConcurrentHashMap<String, Boolean>()
     private val deeplFormalitySupport = ConcurrentHashMap<String, Boolean>()
 
-    // Bounded cache avoiding duplicate AI API calls for unchanged batch prompts or identical recurring SFX
+    // Bounded cache avoiding duplicate AI API calls for unchanged batch prompts
     private val batchResponseCache: MutableMap<String, Map<Int, TranslatedItem>> =
         object : LinkedHashMap<String, Map<Int, TranslatedItem>>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<Int, TranslatedItem>>): Boolean =
                 size > 64
         }
 
-    private val sfxLineCache: MutableMap<String, String> =
-        object : LinkedHashMap<String, String>(256, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean =
-                size > 256
-        }
 
     data class TranslatedItem(
         val id: Int,
@@ -103,6 +98,7 @@ class TextBatchTranslator(
         previousPageContext: List<String> = emptyList(),
         seriesCastContext: String = ""
     ): NetworkResult<BatchTranslationResult> = withContext(Dispatchers.IO) {
+        config.targetError()?.let { return@withContext NetworkResult.Error(it) }
         if (blocks.isEmpty()) {
             return@withContext NetworkResult.Success(BatchTranslationResult(emptyMap(), 0L, 0.0))
         }
@@ -113,7 +109,8 @@ class TextBatchTranslator(
         val startNs = System.nanoTime()
         val prompt = buildTextOnlyPrompt(blocks, readingOrder, config, previousPageContext, seriesCastContext)
         val tone = config.effectiveTone()
-        val batchCacheKey = "${config.provider.name}:${config.modelName}:${tone.name}:${prompt.hashCode()}:${prompt.length}"
+        val batchCacheKey = listOf(config.provider, config.modelName, tone, config.qualityMode,
+            config.thinkingDepth, config.sourceLanguage, prompt).joinToString("\u0000")
 
         if (config.enableTranslationCache && !config.incognitoMode) {
             synchronized(batchResponseCache) {
@@ -130,46 +127,12 @@ class TextBatchTranslator(
             }
         }
 
-        // Reuse unchanged recurring SFX translations cleanly without duplicate API requests
-        val cachedResults = mutableMapOf<Int, TranslatedItem>()
-        val uncachedBlocks = if (config.enableTranslationCache && blocks.none { it.textType != TextType.SFX } && blocks.size == 1) {
-            // Single standalone SFX can hit standalone SFX cache directly if already known
-            blocks.filter { block ->
-                val sfxKey = buildSfxCacheKey(block, config)
-                val cachedText = synchronized(sfxLineCache) { sfxLineCache[sfxKey] }
-                if (cachedText != null) {
-                    cachedResults[block.id] = TranslatedItem(block.id, cachedText)
-                    false
-                } else {
-                    true
-                }
-            }
-        } else {
-            blocks
-        }
-
-        if (uncachedBlocks.isEmpty()) {
-            return@withContext NetworkResult.Success(
-                BatchTranslationResult(
-                    itemsById = cachedResults,
-                    elapsedMs = 1L,
-                    estimatedCostUsd = 0.0,
-                    cacheHits = cachedResults.size
-                )
-            )
-        }
-
-        val remotePrompt = if (uncachedBlocks.size == blocks.size) {
-            prompt
-        } else {
-            buildTextOnlyPrompt(uncachedBlocks, readingOrder, config, previousPageContext, seriesCastContext)
-        }
 
         val result = when (config.provider) {
-            ApiProvider.GEMINI -> callGeminiTextOnly(remotePrompt, config)
-            ApiProvider.DEEPSEEK -> callOpenAICompatibleTextOnly(remotePrompt, config)
-            ApiProvider.DEEPL -> callDeepLTextBatch(uncachedBlocks, config, previousPageContext)
-            ApiProvider.SARVAM -> callSarvamMayuraTextBatch(uncachedBlocks, config)
+            ApiProvider.GEMINI -> callGeminiTextOnly(prompt, config)
+            ApiProvider.DEEPSEEK -> callOpenAICompatibleTextOnly(prompt, config)
+            ApiProvider.DEEPL -> callDeepLTextBatch(blocks, config, previousPageContext)
+            ApiProvider.SARVAM -> callSarvamMayuraTextBatch(blocks, config)
         }
 
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -177,22 +140,17 @@ class TextBatchTranslator(
             is NetworkResult.Error -> result
             is NetworkResult.Loading -> NetworkResult.Loading
             is NetworkResult.Success -> {
-                val merged = cachedResults + result.data.items
+                val merged = result.data.items
+                if (!coversRequest(blocks, merged)) {
+                    return@withContext NetworkResult.Error("Incomplete translation. Retry the page to translate every bubble.")
+                }
                 if (config.enableTranslationCache && !config.incognitoMode) {
                     synchronized(batchResponseCache) {
                         batchResponseCache[batchCacheKey] = merged
                     }
-                    uncachedBlocks.filter { it.textType == TextType.SFX }.forEach { sfxBlock ->
-                        val translated = result.data.items[sfxBlock.id]?.englishText
-                        if (!translated.isNullOrBlank() && translated != "_UNCERTAIN_") {
-                            synchronized(sfxLineCache) {
-                                sfxLineCache[buildSfxCacheKey(sfxBlock, config)] = translated
-                            }
-                        }
-                    }
                 }
                 val estCost = estimateTextOnlyCostUsd(
-                    remotePrompt.length,
+                    prompt.length,
                     result.data.items.values.sumOf { it.englishText.length },
                     config.provider,
                     config.modelName
@@ -202,7 +160,7 @@ class TextBatchTranslator(
                         itemsById = merged,
                         elapsedMs = elapsedMs,
                         estimatedCostUsd = estCost,
-                        cacheHits = cachedResults.size,
+                        cacheHits = 0,
                         glossaryUpdates = result.data.glossaryUpdates
                     )
                 )
@@ -210,9 +168,12 @@ class TextBatchTranslator(
         }
     }
 
-    private fun buildSfxCacheKey(block: OcrTextBlock, config: TranslationConfig): String {
-        return "${block.originalText.trim()}|${config.targetLanguage}|${config.effectiveTone().name}|${config.glossaryEntries.hashCode()}"
-    }
+    internal fun coversRequest(blocks: List<OcrTextBlock>, items: Map<Int, TranslatedItem>): Boolean =
+        items.size == blocks.size && blocks.all { block ->
+            val text = items[block.id]?.englishText
+            !text.isNullOrBlank() && (block.textType == TextType.SFX || text != "_UNCERTAIN_")
+        }
+
 
     /**
      * Re-translates ONLY a single speech bubble or SFX region using surrounding regions as read-only context.
@@ -244,7 +205,7 @@ class TextBatchTranslator(
         val res = translateBlocks(
             blocks = listOf(targetBlock),
             readingOrder = readingOrder,
-            config = config,
+            config = config.copy(enableTranslationCache = false),
             previousPageContext = neighborContext
         )
         return when (res) {
@@ -283,7 +244,9 @@ class TextBatchTranslator(
             "SERIES_CAST_AND_GENDER (auto-learned; manual GLOSSARY/STORY overrides any conflict): $seriesCastContext."
         } else ""
 
-        val genderRule = if (config.targetLanguage == "Hindi") {
+        val genderRule = if (config.targetLanguage == "Turkish") {
+            "Use natural Turkish pronouns and suffixes. Keep names consistent across bubbles."
+        } else if (config.targetLanguage == "Hindi") {
             "GENDER & PRONOUNS (HINDI): Inspect CJK gender cues (JP first-person 俺/僕/わし vs あたし/わたし, feminine particles わ/かしら; KR oppa/unnie vs hyung/noona speaker-listener pairs; ZH 他/她 & titles), SERIES_CAST_AND_GENDER, and Previous scene context before choosing Hindi masculine/feminine verbs, adjectives, or possessives (जैसे 'रहा/रही', 'उसका/उसकी'). NEVER blindly guess or flip gender: if truly ambiguous in text and context, use the character's name or natural gender-neutral Hindi phrasing instead of assuming masculine or feminine."
         } else {
             "GENDER & PRONOUNS: Inspect CJK gender cues (JP first-person 俺/僕 vs あたし, feminine particles わ/かしら; KR oppa/unnie vs hyung/noona speaker-listener pairs; ZH 他/她 & titles), SERIES_CAST_AND_GENDER, and Previous scene context before choosing 'he' vs 'she'. NEVER blindly guess or flip gender: when a third-person subject's gender is genuinely ambiguous in text and context, prefer the character's name, 'they', 'that person', or natural neutral phrasing rather than assuming 'he' or 'she'."
@@ -337,7 +300,9 @@ class TextBatchTranslator(
         }
 
         val glossaryTrackHint = "If new character names, nicknames, locations, or recurring terms appear, list them in \"g\":[{\"s\":\"source\",\"t\":\"translation\",\"note\":\"Male|Female\"}]. Set \"note\" to \"Male\" or \"Female\" ONLY when explicitly confirmed by clear CJK cues or dialogue; OMIT \"note\" if uncertain."
-        val outputJsonHint = if (config.targetLanguage == "Hindi") {
+        val outputJsonHint = if (config.targetLanguage == "Turkish") {
+            """Return only JSON {"t":[{"id":1,"en":"Neredeydin?"}]} with Turkish text in "en" for every input id. $glossaryTrackHint"""
+        } else if (config.targetLanguage == "Hindi") {
             """Return ONLY valid JSON: {"t":[{"id":1,"en":"हिंदी अनुवाद..."}],"g":[{"s":"...","t":"..."}]} matching every input id. The "en" field must contain the Hindi (Devanagari) translation. $glossaryTrackHint"""
         } else {
             """Return ONLY valid JSON: {"t":[{"id":1,"en":"..."}],"g":[{"s":"...","t":"..."}]} matching every input id. $glossaryTrackHint"""
@@ -445,16 +410,13 @@ class TextBatchTranslator(
                 putJsonObject("response_format") { put("type", "json_object") }
             }
             // DeepSeek-reasoner disallows arbitrary temperature during CoT
-            if (!isDeepSeekReasoner) {
+            if (isDeepSeekReasoner) {
+                putJsonObject("thinking") { put("type", if (useReasoning) "enabled" else "disabled") }
+                if (useReasoning) put("reasoning_effort", if (config.thinkingDepth.name == "LOW") "low" else "high")
+            } else {
                 put("temperature", 0.15)
             }
-            put("max_tokens", if (useReasoning || isDeepSeekReasoner) 4096 else 2048)
-
-            // Apply genuine native reasoning controls ONLY for models that natively support them
-            if (modelSpec.thinkingProtocol == ThinkingProtocol.DEEPSEEK_REASONING_MODEL) {
-                val effort = if (config.qualityMode == TranslationQualityMode.FAST) "low" else config.thinkingDepth.name.lowercase()
-                put("reasoning_effort", effort)
-            }
+            put("max_tokens", if (useReasoning) 4096 else 2048)
 
             putJsonArray("messages") {
                 add(buildJsonObject {
@@ -557,6 +519,13 @@ class TextBatchTranslator(
         }
     }
 
+    private fun deepLTarget(config: TranslationConfig) = when (config.targetLanguage) {
+        "Turkish" -> "TR"
+        "Hindi" -> "HI"
+        "English" -> "EN-US"
+        else -> error("Unsupported target language")
+    }
+
     internal fun buildDeepLRequestJson(
         blocks: List<OcrTextBlock>,
         config: TranslationConfig,
@@ -564,7 +533,7 @@ class TextBatchTranslator(
         includeCustomInstructions: Boolean = true,
         includeFormality: Boolean = true
     ): JsonObject {
-        val targetCode = if (config.targetLanguage == "Hindi") "HI" else "EN-US"
+        val targetCode = deepLTarget(config)
         val sourceCode = when (config.sourceLanguage) {
             SourceLanguage.JAPANESE -> "JA"
             SourceLanguage.KOREAN -> "KO"
@@ -619,7 +588,7 @@ class TextBatchTranslator(
     ): NetworkResult<ParsedBatchPayload> {
         return try {
             val endpoint = ProviderRegistry.deeplTranslateUrl(config.apiKey)
-            val targetCode = if (config.targetLanguage == "Hindi") "HI" else "EN-US"
+        val targetCode = deepLTarget(config)
             val capabilityCacheKey = "${config.apiKey.trim().hashCode()}:$targetCode"
             var useCustomInstructions = deeplCustomInstructionsSupport[capabilityCacheKey] != false
             var useFormality = deeplFormalitySupport[capabilityCacheKey] != false
@@ -697,7 +666,7 @@ class TextBatchTranslator(
         val targetCode = if (config.targetLanguage == "Hindi") "hi-IN" else "en-IN"
         val sarvamMode = TranslationTonePrompts.sarvamMode(cleanModel, config)
         return buildJsonObject {
-            put("input", inputText.take(980))
+            put("input", inputText)
             put("source_language_code", "auto")
             put("target_language_code", targetCode)
             put("model", cleanModel)
@@ -709,6 +678,7 @@ class TextBatchTranslator(
         blocks: List<OcrTextBlock>,
         config: TranslationConfig
     ): NetworkResult<ParsedBatchPayload> {
+        if (blocks.any { it.originalText.length > 980 }) return NetworkResult.Error("A Sarvam bubble exceeds 980 characters. Split it before translating.")
         val hasCjk = blocks.any { block ->
             block.originalText.any { ch ->
                 ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' || ch in '\uAC00'..'\uD7AF'
@@ -826,7 +796,8 @@ class TextBatchTranslator(
         for (el in arr) {
             val itemObj = el.jsonObject
             val id = itemObj["id"]?.jsonPrimitive?.intOrNull ?: continue
-            val en = itemObj["en"]?.jsonPrimitive?.content.orEmpty().trim()
+            require(id !in out) { "Duplicate translation id $id" }
+            val en = itemObj["en"]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty().trim()
             if (en.isNotEmpty()) {
                 out[id] = TranslatedItem(id = id, englishText = en)
             }

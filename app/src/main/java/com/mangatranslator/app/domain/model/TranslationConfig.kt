@@ -14,14 +14,14 @@ enum class ApiProvider(
         "Google Gemini",
         true,
         AppConstants.GEMINI_API_PORTAL,
-        "Free tier per project (Flash-Lite: 15 RPM / 500 RPD; Flash: 5 RPM / 20 RPD)"
+        "Quotas and pricing depend on your account and model"
     ),
     DEEPSEEK(
         "DeepSeek",
         "DeepSeek",
         false,
         AppConstants.DEEPSEEK_API_PORTAL,
-        "Low pay-as-you-go pricing ($0.15/M uncached) · Strong CJK + Hindi"
+        "Pay as you go · Flash or Pro"
     ),
     DEEPL(
         "DeepL API",
@@ -129,7 +129,6 @@ data class TranslationConfig(
     val targetLanguage: String = "English",
     val translateSfx: Boolean = true,
     val sfxTranslationMode: SfxTranslationMode = SfxTranslationMode.IMPORTANT_ONLY,
-    val monthlyBudgetLimitUsd: Double = 5.0,
     val isMatureUncensored: Boolean = false,
     val preserveHonorifics: Boolean = true,
     val genreTone: String = TranslationTone.NATURAL_SCANLATION.label,
@@ -139,7 +138,7 @@ data class TranslationConfig(
     val sourceLanguage: SourceLanguage = SourceLanguage.AUTO,
     val enableOnnxHardwareAccel: Boolean = true,
     val detectionConfidenceThreshold: Float = 0.35f,
-    val multimodalFallbackWhenEmpty: Boolean = true,
+    val multimodalFallbackWhenEmpty: Boolean = false,
     val selfHostedServerUrl: String = AppConstants.DEFAULT_SELF_HOSTED_URL,
     val selfHostedDetector: String = "ctd",
     val selfHostedTranslator: String = "sugoi",
@@ -166,6 +165,19 @@ data class TranslationConfig(
     val omnibarSearchEngine: OmnibarSearchEngine = OmnibarSearchEngine.GOOGLE
 ) {
     fun effectiveTone(): TranslationTone = TranslationTone.fromConfig(genreTone, isMatureUncensored)
+
+    fun targetError(): String? = when {
+        targetLanguage !in translationTargets -> "Choose a supported target language."
+        processingMode == ProcessingMode.SELF_HOSTED_GPU && targetLanguage != "English" ->
+            "This PC backend supports English output only. Select Split Mobile for $targetLanguage."
+        provider == ApiProvider.SARVAM && targetLanguage == "Turkish" ->
+            "Select Gemini, DeepSeek or DeepL for Turkish."
+        else -> null
+    }
+
+    companion object {
+        val translationTargets = listOf("English", "Hindi", "Turkish")
+    }
 
     fun keyFor(targetProvider: ApiProvider): String =
         apiKeys[targetProvider]?.takeIf { it.isNotBlank() }
@@ -319,5 +331,5 @@ data class ComicImageTarget(
     val isTranslated: Boolean
         get() = outputState != null &&
             outputState.sourceVersion == sourceState.version &&
-            outputState.renderedDataUri.isNotBlank()
+                (outputState.renderedDataUri.isNotBlank() || outputState.renderedFilePath.isNotBlank())
 }

@@ -28,6 +28,7 @@ object TranslationTonePrompts {
     fun honorificsRule(config: TranslationConfig): String = when {
         config.preserveHonorifics ->
             "Preserve Asian honorifics (-san, -kun, -chan, -sama, -senpai, oppa, hyung, noona, unnie, gege, shifu) where present."
+        config.targetLanguage == "Turkish" -> "Use natural Turkish forms of address appropriate to the relationship."
         targetLanguageDisplayName(config).equals("Hindi", ignoreCase = true) ->
             "Localize honorifics into natural Hindi equivalents (like ji, bhai, didi, yaar, or natural tone)."
         else ->
@@ -43,6 +44,9 @@ object TranslationTonePrompts {
         val sourceName = sourceLanguageDisplayName(config.sourceLanguage)
         val targetName = targetLanguageDisplayName(config)
         val honorRule = honorificsRule(config)
+        val languageRule = if (targetName == "Turkish") {
+            "Use idiomatic, concise spoken Turkish (Türkçe) with correct ç, ğ, ı, İ, ö, ş, ü. Write left to right within each bubble. Keep IDs in source reading order."
+        } else ""
 
         val base = """
             You are an expert manga, manhwa, and manhua localizer translating speech bubbles from $sourceName into $targetName.
@@ -51,6 +55,7 @@ object TranslationTonePrompts {
             - Match the emotional intensity, stuttering, ellipses (...), and interruptions of the source.
             - $honorRule
             - $sfxRule
+            $languageRule
             - Preserve exact bubble IDs and return strictly valid output matching the requested schema. Do not add commentary, warnings, or notes.
         """.trimIndent()
 

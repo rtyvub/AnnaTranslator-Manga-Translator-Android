@@ -32,7 +32,7 @@ data class SavedBookmark(
 
 class SecureStorageManager(context: Context) {
 
-    private val sharedPreferences: SharedPreferences = try {
+    private val sharedPreferences: SharedPreferences = run {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
@@ -44,8 +44,6 @@ class SecureStorageManager(context: Context) {
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
-    } catch (_: Exception) {
-        context.getSharedPreferences(AppConstants.PREFS_FILE + "_fallback", Context.MODE_PRIVATE)
     }
 
     fun saveConfig(config: TranslationConfig) {
@@ -71,7 +69,6 @@ class SecureStorageManager(context: Context) {
             .putString(KEY_TARGET_LANG, config.targetLanguage)
             .putBoolean(KEY_TRANSLATE_SFX, config.sfxTranslationMode != SfxTranslationMode.OFF)
             .putString(KEY_SFX_MODE, config.sfxTranslationMode.name)
-            .putFloat(KEY_BUDGET_LIMIT, config.monthlyBudgetLimitUsd.toFloat())
             .putBoolean(KEY_MATURE, effectiveTone.isUncensored || config.isMatureUncensored)
             .putBoolean(KEY_HONORIFICS, config.preserveHonorifics)
             .putString(KEY_GENRE_TONE, effectiveTone.label)
@@ -115,7 +112,11 @@ class SecureStorageManager(context: Context) {
         val defaultModel = provider.defaultModel()
         val storedModel = sharedPreferences.getString(KEY_MODEL_NAME, defaultModel).orEmpty().ifBlank { defaultModel }
         val isRetiredGemini = provider == ApiProvider.GEMINI && storedModel.equals("gemini-2.5-flash", ignoreCase = true)
-        val safeModel = if (providerWasRemoved || isRetiredGemini) defaultModel else storedModel
+        val safeModel = when {
+            providerWasRemoved || isRetiredGemini -> defaultModel
+            provider == ApiProvider.DEEPSEEK && storedModel in setOf("deepseek-chat", "deepseek-reasoner") -> defaultModel
+            else -> storedModel
+        }
         val legacySfxBool = sharedPreferences.getBoolean(KEY_TRANSLATE_SFX, true)
         val sfxMode = enumOrDefault(
             sharedPreferences.getString(KEY_SFX_MODE, null),
@@ -153,7 +154,6 @@ class SecureStorageManager(context: Context) {
             targetLanguage = sharedPreferences.getString(KEY_TARGET_LANG, "English").orEmpty(),
             translateSfx = sfxMode != SfxTranslationMode.OFF,
             sfxTranslationMode = sfxMode,
-            monthlyBudgetLimitUsd = sharedPreferences.getFloat(KEY_BUDGET_LIMIT, 5.0f).toDouble(),
             isMatureUncensored = normalizedTone.isUncensored,
             preserveHonorifics = sharedPreferences.getBoolean(KEY_HONORIFICS, true),
             genreTone = normalizedTone.label,
@@ -162,7 +162,7 @@ class SecureStorageManager(context: Context) {
             sourceLanguage = enumOrDefault(sharedPreferences.getString(KEY_SOURCE_LANG, null), SourceLanguage.AUTO),
             enableOnnxHardwareAccel = sharedPreferences.getBoolean(KEY_ONNX_ACCEL, true),
             detectionConfidenceThreshold = sharedPreferences.getFloat(KEY_CONF_THRESHOLD, 0.35f),
-            multimodalFallbackWhenEmpty = sharedPreferences.getBoolean(KEY_MULTIMODAL_FALLBACK, true),
+            multimodalFallbackWhenEmpty = sharedPreferences.getBoolean(KEY_MULTIMODAL_FALLBACK, false),
             selfHostedServerUrl = sharedPreferences.getString(KEY_SELF_HOSTED_URL, AppConstants.DEFAULT_SELF_HOSTED_URL)
                 .orEmpty().ifBlank { AppConstants.DEFAULT_SELF_HOSTED_URL },
             selfHostedDetector = sharedPreferences.getString(KEY_SELF_HOSTED_DETECTOR, "ctd").orEmpty(),
@@ -246,9 +246,6 @@ class SecureStorageManager(context: Context) {
         editor.apply()
     }
 
-    fun clearKey() {
-        sharedPreferences.edit().remove(KEY_API_KEY).apply()
-    }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, defaultVal: T): T {
         if (raw.isNullOrBlank()) return defaultVal
@@ -267,7 +264,6 @@ class SecureStorageManager(context: Context) {
         private const val KEY_MODEL_NAME = "pref_model_name"
         private const val KEY_TARGET_LANG = "pref_target_lang"
         private const val KEY_TRANSLATE_SFX = "pref_translate_sfx"
-        private const val KEY_BUDGET_LIMIT = "pref_budget_limit"
         private const val KEY_MATURE = "pref_mature_uncensored"
         private const val KEY_HONORIFICS = "pref_preserve_honorifics"
         private const val KEY_GENRE_TONE = "pref_genre_tone"
@@ -276,7 +272,7 @@ class SecureStorageManager(context: Context) {
         private const val KEY_SOURCE_LANG = "pref_source_lang"
         private const val KEY_ONNX_ACCEL = "pref_onnx_accel"
         private const val KEY_CONF_THRESHOLD = "pref_conf_threshold"
-        private const val KEY_MULTIMODAL_FALLBACK = "pref_multimodal_fallback"
+        private const val KEY_MULTIMODAL_FALLBACK = "explicit_vision_consent_v220"
         private const val KEY_SELF_HOSTED_URL = "pref_self_hosted_url"
         private const val KEY_SELF_HOSTED_DETECTOR = "pref_self_hosted_detector"
         private const val KEY_SELF_HOSTED_TRANSLATOR = "pref_self_hosted_translator"

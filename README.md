@@ -71,9 +71,9 @@ If you use **[Obtainium](https://github.com/ImranR98/Obtainium)** to keep your A
 | Feature | How It Helps |
 | :--- | :--- |
 | 🌐 **Built-In Browser + Ad Shield** | Browse webtoon and comic sites inside the app while blocking popups, redirect hijacks, trackers, and promo banners. |
-| ⚡ **Offline Bubble Detection & OCR** | Speech bubbles and Japanese, Korean, or Chinese text are detected locally on your phone, so full comic pages aren't uploaded to an AI server. |
+| ⚡ **Offline Bubble Detection & OCR** | Speech bubbles and Japanese, Korean, or Chinese text are detected locally on your phone, and the default mobile translation flow sends recognized text to your provider. Gemini image fallback requires opt-in. |
 | 🧠 **Chapter & Character Memory** | Tracks recent dialogue lines, character names, and gender cues across chapters so translations stay consistent. |
-| 🇬🇧 **English & Hindi Reading** | Read in clean comic lettering (**English**) or natural/colloquial Devanagari (**Hindi**), with **Manga RTL**, **Webtoon Vertical**, and **Comic LTR** modes. |
+| 🇬🇧 **English, Hindi & Turkish** | Read in clean comic lettering (**English**) or natural Devanagari (**Hindi**) or **Türkçe**, with **Manga RTL**, **Webtoon Vertical**, and **Comic LTR** modes. |
 | 📁 **Images, Clipboard, PDF & CBZ** | Open gallery images, clipboard screenshots, PDFs, or `.cbz`/`.zip` files, fix any bubble in the offline editor, and export PNGs or PDFs. |
 | 🎭 **Private & Incognito Mode** | API keys stay encrypted locally using Android Keystore. Turn on **Incognito** to keep reading out of your Library and history. |
 
@@ -86,7 +86,7 @@ You stay in full control of which API key you use. AnnaTranslator never routes y
 | Provider | Best For | Free Tier? |
 | :--- | :--- | :---: |
 | **Google Gemini** *(Default)* | Fast manga and webtoon chapters with natural nuance (`gemini-3.5-flash-lite`, `3.8-flash`, `4-hydrogen`) | Yes |
-| **DeepSeek** | High-quality dialogue (`deepseek-chat` / `deepseek-reasoner`) | Pay-as-you-go |
+| **DeepSeek** | High-quality dialogue (`deepseek-flash` / `deepseek-v4-pro`) | Pay-as-you-go |
 | **DeepL** | Clean translation (`:fx` free keys supported) | Yes |
 | **Sarvam AI** | English to natural Indian language / Hindi workflows | Credit-based |
 | **Self-Hosted PC GPU** | Optional Wi-Fi link to your own PC running `manga-image-translator` with LaMa neural inpainting | Self-hosted |

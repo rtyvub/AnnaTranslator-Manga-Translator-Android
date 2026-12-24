@@ -155,6 +155,7 @@ object WebChapterSessionFilter {
             if (w < 260 || h < 220) return false
             if (w.toFloat() / h.toFloat() > 3.2f && h < 300) return false
         }
+        if (img.src.startsWith("data:image/")) return true
         val bestLooksThumb = NON_COMIC_URL_HINT.containsMatchIn(img.src) || img.isLikelyThumbnail
         val hasHighResAlt = img.candidates.any { cand -> !NON_COMIC_URL_HINT.containsMatchIn(cand) }
         if (bestLooksThumb && !hasHighResAlt && w > 0 && w < 460) {

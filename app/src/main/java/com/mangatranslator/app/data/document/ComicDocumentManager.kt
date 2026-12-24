@@ -68,15 +68,26 @@ object ComicDocumentManager {
     private val pdfMutex = Mutex()
     private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
 
-    suspend fun openDocument(context: Context, uri: Uri): DocumentOpenResult = withContext(Dispatchers.IO) {
+    fun clearTemporaryDocuments(context: Context) {
+        File(context.cacheDir, "private_docs").listFiles()?.forEach { if (it.isFile) it.delete() }
+        clearTemporaryRenders(context)
+    }
+
+    fun clearTemporaryRenders(context: Context) {
+        File(context.cacheDir, "doc_renders").listFiles()?.forEach { if (it.isFile) it.delete() }
+    }
+
+    suspend fun openDocument(context: Context, uri: Uri, privateMode: Boolean = false): DocumentOpenResult = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val rawName = resolveDisplayName(context, uri) ?: "document"
         val lowerName = rawName.lowercase()
 
-        val stagingDir = File(context.filesDir, "doc_staging").apply { mkdirs() }
+        val stagingDir = (if (privateMode) File(context.cacheDir, "private_docs")
+            else File(context.filesDir, "doc_staging")).apply { mkdirs() }
         val now = System.currentTimeMillis()
         stagingDir.listFiles()?.forEach { orphan ->
-            if (orphan.isFile && orphan.name.startsWith("pending_") && now - orphan.lastModified() > 3_600_000L) {
+            val ttl = if (orphan.name.startsWith("pending_")) 3_600_000L else 7 * 86_400_000L
+            if (orphan.isFile && now - orphan.lastModified() > ttl) {
                 orphan.delete()
             }
         }
@@ -115,6 +126,7 @@ object ComicDocumentManager {
             val ext = if (detectedKind == DocumentKind.PDF) "pdf" else "cbz"
             val stagedFile = File(stagingDir, "${digest}.$ext")
             if (stagedFile.exists()) {
+                stagedFile.setLastModified(now)
                 tempFile.delete()
             } else if (!tempFile.renameTo(stagedFile)) {
                 tempFile.copyTo(stagedFile, overwrite = true)
@@ -318,7 +330,7 @@ object ComicDocumentManager {
                     return streamed
                 }
                 if (maxDimPx == null) {
-                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    val bytes = zip.getInputStream(entry).use { ClipboardImageHelper.readImageBytes(it) } ?: return null
                     ClipboardImageHelper.decodeBytesCompat(bytes)
                 } else {
                     null

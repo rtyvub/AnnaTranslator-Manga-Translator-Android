@@ -95,6 +95,7 @@ data class ActiveEditorSession(
     val originalBitmap: Bitmap?,
     val previewBitmap: Bitmap?,
     val regions: List<DetectedRegion>,
+    val targetLanguage: String? = null,
     val reTranslatingRegionId: Int? = null
 )
 
@@ -148,6 +149,7 @@ data class ReaderUiState(
     val lastTranslatedHistoryId: Long? = null,
     val lastTranslatedRegions: List<DetectedRegion> = emptyList(),
     val standaloneSourceLabel: String? = null,
+    val standaloneDocIndex: Int? = null,
     val standaloneOriginalBitmap: Bitmap? = null,
     val standaloneTranslatedBitmap: Bitmap? = null,
     val standaloneShowOriginal: Boolean = false,
@@ -170,6 +172,7 @@ data class ReaderUiState(
     val blockedAdsCountOnPage: Int = 0,
     val currentWebPageTitle: String = "",
     val pendingDeepSeekFallback: PendingDeepSeekFallback? = null,
+    val settingsReady: Boolean = false,
     val config: TranslationConfig = TranslationConfig()
 )
 
@@ -178,7 +181,12 @@ class ReaderViewModel(
 ) : AndroidViewModel(application) {
 
     private val repository = TranslationRepository(application.applicationContext)
-    private val secureStorage = SecureStorageManager(application.applicationContext)
+    @Volatile private var secureStorage: SecureStorageManager? = null
+    private val writes = kotlinx.coroutines.channels.Channel<() -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private fun enqueueWrite(write: () -> Unit) {
+        writes.trySend(write)
+    }
+    private var documentOpenJob: Job? = null
     private val checkpointStore = BatchCheckpointStore(application.applicationContext)
     private val docJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -224,27 +232,50 @@ class ReaderViewModel(
         val savedHistoryId: Long? = null
     )
 
-    private val incognitoDocPages = object : LinkedHashMap<Pair<String, Int>, InMemoryTranslatedPage>(24, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Int>, InMemoryTranslatedPage>?): Boolean {
-            return size > 20
+    private data class TemporaryDocumentPage(
+        val regions: List<DetectedRegion>,
+        val readingOrder: ReadingOrder,
+        val metrics: PipelineMetrics
+    )
+    private val temporaryDocPages = mutableMapOf<Int, TemporaryDocumentPage>()
+    private var editorJob: Job? = null
+    // Only retain editable originals up to a fraction of the heap. The translated
+    // data URI remains available for preview and DOM display after eviction.
+    private val incognitoWebPages = linkedMapOf<String, InMemoryTranslatedPage>()
+    private fun rememberWebPage(id: String, page: InMemoryTranslatedPage) {
+        incognitoWebPages.remove(id)
+        incognitoWebPages[id] = page
+        val limit = Runtime.getRuntime().maxMemory() / 5
+        fun bytes() = incognitoWebPages.values.sumOf {
+            it.originalBitmap.byteCount.toLong() + it.translatedBitmap.byteCount
         }
-    }
-    private val incognitoWebPages = object : LinkedHashMap<String, InMemoryTranslatedPage>(24, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, InMemoryTranslatedPage>?): Boolean {
-            return size > 20
+        while (incognitoWebPages.size > 1 && (incognitoWebPages.size > 20 || bytes() > limit)) {
+            incognitoWebPages.remove(incognitoWebPages.keys.first())
         }
     }
 
     init {
         com.mangatranslator.app.webview.AdBlocker.initialize(application.applicationContext)
-        // Move EncryptedSharedPreferences + BatchCheckpointStore disk I/O off main thread.
-        // EncryptedSharedPreferences first-access can take 200-400ms due to Android Keystore init.
         viewModelScope.launch(Dispatchers.IO) {
-            val loadedConfig = secureStorage.loadConfig()
-            val checkpoint = if (loadedConfig.incognitoMode) null else checkpointStore.loadCheckpoint()
-            val savedBookmarks = secureStorage.loadBookmarks()
+            for (write in writes) {
+                try { write() } catch (_: Exception) {
+                    _uiState.update { it.copy(statusMessage = "Unable to save local settings or progress.") }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = application.applicationContext
+            ComicDocumentManager.clearTemporaryDocuments(context)
+            val manager = runCatching { SecureStorageManager(context) }.getOrNull()
+            val config = runCatching { manager?.loadConfig() }.getOrNull()
+            if (config != null) secureStorage = manager
+            val loadedConfig = config ?: TranslationConfig(incognitoMode = true)
+            val checkpoint = if (loadedConfig.incognitoMode) null else runCatching { checkpointStore.loadCheckpoint() }.getOrNull()
+            val savedBookmarks = runCatching { secureStorage?.loadBookmarks() }.getOrNull().orEmpty()
             _uiState.update {
                 it.copy(
+                    settingsReady = true,
+                    statusMessage = if (config == null) "Secure storage unavailable. Settings and keys are temporary." else null,
                     config = loadedConfig,
                     recoverableCheckpoint = checkpoint,
                     bookmarks = savedBookmarks
@@ -348,8 +379,8 @@ class ReaderViewModel(
                 statusMessage = if (existing != null) "Removed bookmark." else "Site bookmarked!"
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            secureStorage.saveBookmarks(updated)
+        enqueueWrite {
+            secureStorage?.saveBookmarks(updated)
         }
     }
 
@@ -359,8 +390,8 @@ class ReaderViewModel(
             LibraryGrouper.normalizeWebChapterUrl(it.url) == normalized
         }
         _uiState.update { it.copy(bookmarks = updated) }
-        viewModelScope.launch(Dispatchers.IO) {
-            secureStorage.saveBookmarks(updated)
+        enqueueWrite {
+            secureStorage?.saveBookmarks(updated)
         }
     }
 
@@ -414,6 +445,7 @@ class ReaderViewModel(
                 lastTranslatedHistoryId = null,
                 lastTranslatedRegions = emptyList(),
                 standaloneSourceLabel = null,
+                standaloneDocIndex = null,
                 standaloneOriginalBitmap = null,
                 standaloneTranslatedBitmap = null,
                 standaloneShowOriginal = false,
@@ -564,6 +596,7 @@ class ReaderViewModel(
                 lastTranslatedHistoryId = null,
                 lastTranslatedRegions = emptyList(),
                 standaloneSourceLabel = null,
+                standaloneDocIndex = null,
                 standaloneOriginalBitmap = null,
                 standaloneTranslatedBitmap = null,
                 standaloneShowOriginal = false,
@@ -618,6 +651,7 @@ class ReaderViewModel(
             it.copy(
                 activeTab = AppTab.READER,
                 standaloneSourceLabel = label,
+                standaloneDocIndex = null,
                 standaloneOriginalBitmap = bmp,
                 standaloneTranslatedBitmap = null,
                 standaloneShowOriginal = false,
@@ -639,6 +673,7 @@ class ReaderViewModel(
         _uiState.update {
             it.copy(
                 standaloneSourceLabel = null,
+                standaloneDocIndex = null,
                 standaloneOriginalBitmap = null,
                 standaloneTranslatedBitmap = null,
                 standaloneShowOriginal = false,
@@ -657,15 +692,18 @@ class ReaderViewModel(
 
     fun openDocumentUri(uri: Uri) {
         stopBatchTranslationIfRunning()
-        viewModelScope.launch {
+        documentOpenJob?.cancel()
+        documentOpenJob = viewModelScope.launch {
             _uiState.update { it.copy(activeTab = AppTab.READER, statusMessage = null) }
-            when (val res = ComicDocumentManager.openDocument(getApplication(), uri)) {
+            when (val res = ComicDocumentManager.openDocument(getApplication(), uri, _uiState.value.config.incognitoMode)) {
                 is DocumentOpenResult.Success -> {
                     contextCarryover.clear()
-                    incognitoDocPages.clear()
+                    temporaryDocPages.clear()
+                    withContext(Dispatchers.IO) { ComicDocumentManager.clearTemporaryRenders(getApplication()) }
                     _uiState.update {
                         it.copy(
                             activeDocumentSession = res.session,
+                            standaloneDocIndex = null,
                             selectedDocPageIndices = emptySet(),
                             isDocumentGalleryOpen = true,
                             isDocumentBatchActive = false,
@@ -719,18 +757,29 @@ class ReaderViewModel(
         val pageInfo = doc.pages.getOrNull(pageIndex) ?: return
         val histId = pageInfo.historyId
         if (histId == null) {
-            val memPage = incognitoDocPages[doc.sessionId to pageIndex] ?: return
-            _uiState.update {
-                it.copy(
-                    isDocumentGalleryOpen = false,
-                    standaloneSourceLabel = memPage.title,
-                    standaloneOriginalBitmap = memPage.originalBitmap,
-                    standaloneTranslatedBitmap = memPage.translatedBitmap,
-                    standaloneShowOriginal = false,
-                    lastTranslatedHistoryId = null,
-                    lastTranslatedWebImageId = null,
-                    lastTranslatedRegions = memPage.regions
-                )
+            val page = temporaryDocPages[pageIndex] ?: return
+            viewModelScope.launch {
+                val original = ComicDocumentManager.renderHighResPage(doc, pageIndex)
+                val rendered = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(pageInfo.renderedImagePath) }
+                if (_uiState.value.activeDocumentSession?.sessionId != doc.sessionId) return@launch
+                if (original == null || rendered == null) {
+                    _uiState.update { it.copy(statusMessage = "Temporary page unavailable. Translate it again.") }
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        isDocumentGalleryOpen = false,
+                        standaloneSourceLabel = "${doc.title} · ${pageInfo.label}",
+                        standaloneDocIndex = pageIndex,
+                        standaloneOriginalBitmap = original,
+                        standaloneTranslatedBitmap = rendered,
+                        standaloneShowOriginal = false,
+                        lastTranslatedHistoryId = null,
+                        lastTranslatedWebImageId = null,
+                        lastMetrics = page.metrics,
+                        lastTranslatedRegions = page.regions
+                    )
+                }
             }
             return
         }
@@ -739,10 +788,13 @@ class ReaderViewModel(
             val (orig, trans) = withContext(Dispatchers.IO) {
                 BitmapFactory.decodeFile(entity.originalImagePath) to BitmapFactory.decodeFile(entity.renderedImagePath)
             }
+            if (_uiState.value.activeDocumentSession?.sessionId != doc.sessionId) return@launch
             _uiState.update {
                 it.copy(
                     isDocumentGalleryOpen = false,
                     standaloneSourceLabel = "${doc.title} · ${pageInfo.label}",
+                    standaloneDocIndex = pageIndex,
+                    lastTranslatedWebImageId = null,
                     standaloneOriginalBitmap = orig ?: trans,
                     standaloneTranslatedBitmap = trans,
                     standaloneShowOriginal = false,
@@ -865,7 +917,7 @@ class ReaderViewModel(
                             onStageProgress = { st -> applyStageProgress(st, batchPrefix = prefix) }
                         )
                     } finally {
-                        if (!highResBmp.isRecycled && batchSnap.totalCount > 1 && !_uiState.value.config.incognitoMode) {
+                        if (!highResBmp.isRecycled && batchSnap.totalCount > 1) {
                             // Incremental memory cleanup on multi-page PDF/CBZ batches
                             highResBmp.recycle()
                         }
@@ -876,23 +928,25 @@ class ReaderViewModel(
                             updateCarryover(res.data.extractedLinesForContext)
                             mergeAutoGlossary(currentDoc.title, res.data.glossaryUpdates, _uiState.value.config)
                             val updatedHistory = if (res.data.historyId > 0) repository.getHistoryItem(res.data.historyId) else null
-                            if (res.data.historyId <= 0) {
-                                val origForRam = if (!highResBmp.isRecycled) highResBmp else res.data.translatedBitmap
-                                val order = runCatching { ReadingOrder.valueOf(res.data.readingOrder) }.getOrDefault(ReadingOrder.RTL)
-                                incognitoDocPages[currentDoc.sessionId to pageIndex] = InMemoryTranslatedPage(
-                                    originalBitmap = origForRam,
-                                    translatedBitmap = res.data.translatedBitmap,
-                                    regions = res.data.regions,
-                                    readingOrder = order,
-                                    title = "${currentDoc.title} · ${pageInfo.label}"
-                                )
-                            }
+                        val renderedPath = updatedHistory?.renderedImagePath ?: try {
+                            // Keep one compressed render in app cache. The staged document supplies the original.
+                            ImageExporter.saveInternalPng(getApplication(), res.data.translatedBitmap, "page", temporary = true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            _uiState.update { it.copy(batchState = it.batchState.markFailed(key, "Temporary storage full")) }
+                            continue
+                        }
+                        if (updatedHistory == null) {
+                            val order = runCatching { ReadingOrder.valueOf(res.data.readingOrder) }.getOrDefault(ReadingOrder.RTL)
+                            temporaryDocPages[pageIndex] = TemporaryDocumentPage(res.data.regions, order, res.data.metrics)
+                        } else temporaryDocPages.remove(pageIndex)
                             val updatedDoc = updateDocumentPageStatus(
                                 doc = _uiState.value.activeDocumentSession ?: currentDoc,
                                 pageIndex = pageIndex,
                                 isTranslated = true,
                                 historyId = res.data.historyId.takeIf { it > 0 },
-                                renderedPath = updatedHistory?.renderedImagePath,
+                                renderedPath = renderedPath,
                                 errorReason = null
                             )
                             val nextBatch = _uiState.value.batchState.markCompleted(key)
@@ -909,12 +963,12 @@ class ReaderViewModel(
 
                             // If single-page document translate was run cleanly, display preview in standalone viewer too
                             if (batchSnap.totalCount == 1) {
-                                val origBmp = updatedHistory?.originalImagePath?.let { path ->
-                                    withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
-                                } ?: incognitoDocPages[currentDoc.sessionId to pageIndex]?.originalBitmap
+                            val origBmp = highResBmp
                                 _uiState.update {
                                     it.copy(
                                         standaloneSourceLabel = "${updatedDoc.title} · ${pageInfo.label}",
+                                    standaloneDocIndex = pageIndex,
+                                    lastTranslatedWebImageId = null,
                                         standaloneOriginalBitmap = origBmp,
                                         standaloneTranslatedBitmap = res.data.translatedBitmap,
                                         standaloneShowOriginal = false,
@@ -958,7 +1012,7 @@ class ReaderViewModel(
                     }
                 } else {
                     if (finishedBatch.failedCount == 0) {
-                        checkpointStore.clearCheckpoint()
+                        enqueueWrite { checkpointStore.clearCheckpoint() }
                     }
                     _uiState.update {
                         it.copy(
@@ -976,6 +1030,7 @@ class ReaderViewModel(
                     }
                 }
             } catch (_: CancellationException) {
+                if (activeTranslationJob !== docJob) return@launch
                 val snap = _uiState.value.batchState
                 _uiState.update {
                     it.copy(
@@ -1009,8 +1064,8 @@ class ReaderViewModel(
             if (p.pageIndex == pageIndex) {
                 p.copy(
                     isTranslated = isTranslated || p.isTranslated,
-                    historyId = historyId ?: p.historyId,
-                    renderedImagePath = renderedPath ?: p.renderedImagePath,
+                historyId = if (isTranslated) historyId else p.historyId,
+                renderedImagePath = if (isTranslated) renderedPath else p.renderedImagePath,
                     errorReason = errorReason
                 )
             } else p
@@ -1021,13 +1076,13 @@ class ReaderViewModel(
     fun exportActiveDocumentToPdf(destinationUri: Uri) {
         val state = _uiState.value
         val doc = state.activeDocumentSession ?: return
-        val translatedPages = doc.pages.filter { it.isTranslated && !it.renderedImagePath.isNullOrBlank() }
+        val translatedPages = doc.pages.filter { it.isTranslated }
         val chosenPages = if (state.selectedDocPageIndices.isNotEmpty()) {
             translatedPages.filter { it.pageIndex in state.selectedDocPageIndices }
         } else {
             translatedPages
         }
-        val paths = chosenPages.mapNotNull { it.renderedImagePath }
+        val paths = chosenPages.map { it.renderedImagePath.orEmpty() }
         exportPathsToPdf(paths, destinationUri, doc.title)
     }
 
@@ -1061,10 +1116,18 @@ class ReaderViewModel(
         if (cp.kind == "DOC" && cp.docSessionJson.isNotBlank()) {
             viewModelScope.launch {
                 val restoredDoc = withContext(Dispatchers.IO) {
-                    runCatching { docJson.decodeFromString<ComicDocumentSession>(cp.docSessionJson) }.getOrNull()
+                    runCatching {
+                        val saved = docJson.decodeFromString<ComicDocumentSession>(cp.docSessionJson)
+                        check(java.io.File(saved.stagedFilePath).isFile)
+                        saved.copy(pages = saved.pages.map { page ->
+                            val entry = page.historyId?.let { repository.getHistoryItem(it) }
+                            val path = entry?.renderedImagePath?.takeIf { java.io.File(it).isFile }
+                            page.copy(isTranslated = path != null, historyId = entry?.id, renderedImagePath = path)
+                        })
+                    }.getOrNull()
                 }
                 if (restoredDoc != null) {
-                    val completedSet = cp.completedKeys.toSet()
+                    val completedSet = restoredDoc.pages.filter { it.isTranslated }.map { "doc_${it.pageIndex}" }.toSet()
                     val allDocIndices = cp.queuedKeys.mapNotNull { it.removePrefix("doc_").toIntOrNull() }
                     val hasPending = cp.queuedKeys.any { it !in completedSet }
                     _uiState.update {
@@ -1077,6 +1140,9 @@ class ReaderViewModel(
                     if (hasPending && allDocIndices.isNotEmpty() && hasRequiredCredentials(_uiState.value.config)) {
                         runDocumentBatchQueue(restoredDoc, allDocIndices, preserveCompletedKeys = completedSet)
                     }
+                } else {
+                    dismissRecoverableBatch()
+                    _uiState.update { it.copy(statusMessage = "Source file expired. Open the original document again.") }
                 }
             }
             return
@@ -1093,11 +1159,15 @@ class ReaderViewModel(
     }
 
     fun dismissRecoverableBatch() {
-        checkpointStore.clearCheckpoint()
+        enqueueWrite { checkpointStore.clearCheckpoint() }
         _uiState.update { it.copy(recoverableCheckpoint = null) }
     }
 
     // --- Webpage Image Discovery & Selection ---
+
+    fun reportOversizeChapter() {
+        _uiState.update { it.copy(statusMessage = "Chapter images are too large to scan. Import a page directly.") }
+    }
 
     fun onWebChapterSnapshot(snapshot: WebChapterSnapshot) {
         _uiState.update { current ->
@@ -1154,7 +1224,7 @@ class ReaderViewModel(
             }
             if (!changed) state else state.copy(
                 detectedImages = updated,
-                statusMessage = if (!success) "Translated & saved to Library, but webpage display needs retry ($reason)." else state.statusMessage
+                statusMessage = if (!success) "Translation complete. Webpage display needs retry ($reason)." else state.statusMessage
             )
         }
     }
@@ -1180,6 +1250,7 @@ class ReaderViewModel(
             val origBmp = memPage?.originalBitmap ?: repository.fetchBitmapFromSource(
                 target.originalSrc,
                 refererUrl = state.currentUrl,
+                privateMode = state.config.incognitoMode,
                 userAgent = state.webViewUserAgent
             )
             val transBmp = when {
@@ -1198,6 +1269,7 @@ class ReaderViewModel(
                 it.copy(
                     isWebGalleryOpen = false,
                     standaloneSourceLabel = "${derivePageTitle(state.currentUrl.orEmpty())} · Translated Page",
+                standaloneDocIndex = null,
                     standaloneOriginalBitmap = origBmp ?: transBmp,
                     standaloneTranslatedBitmap = transBmp,
                     standaloneShowOriginal = false,
@@ -1334,7 +1406,7 @@ class ReaderViewModel(
                     val standaloneCastContext = buildSeriesCastPrompt(seriesKey, activeConfig)
                     val res = repository.translateImage(
                         originalBitmap = standaloneBmp,
-                        config = activeConfig,
+                    config = if (state.standaloneTranslatedBitmap != null) activeConfig.copy(enableTranslationCache = false) else activeConfig,
                         sourceUrl = "local://${state.standaloneSourceLabel ?: "image"}",
                         pageTitle = state.standaloneSourceLabel ?: "Local Comic Page",
                         sessionGroup = "local:${state.standaloneSourceLabel ?: "Imported"}",
@@ -1384,6 +1456,7 @@ class ReaderViewModel(
                         is NetworkResult.Loading -> {}
                     }
                 } catch (_: CancellationException) {
+                if (activeTranslationJob !== standaloneJob) return@launch
                     _uiState.update {
                         it.copy(
                             isTranslating = false,
@@ -1436,32 +1509,6 @@ class ReaderViewModel(
 
     // --- Batch Queue Controls (Web + Document Unified Pause / Resume / Stop / Retry) ---
 
-    fun translateAllUntranslatedWebImages(
-        onWebImageTranslated: (imageId: String, dataUri: String) -> Unit
-    ) {
-        val state = _uiState.value
-        if (activeTranslationJob?.isActive == true || state.batchState.status == BatchStatus.PROCESSING) return
-        if (!hasRequiredCredentials(state.config)) return
-
-        val activeCanon = WebChapterSessionFilter.canonicalChapterUrl(state.currentUrl)
-        val chapterTargets = state.detectedImages.filter { item ->
-            activeCanon.isBlank() || item.sourceState.pageUrl.isBlank() ||
-                WebChapterSessionFilter.canonicalChapterUrl(item.sourceState.pageUrl) == activeCanon
-        }
-        val remainingIds = WebChapterSessionFilter.validUntranslatedChapterIds(chapterTargets)
-        if (remainingIds.isEmpty()) {
-            _uiState.update { it.copy(statusMessage = "No remaining untranslated comic pages in this chapter.") }
-            return
-        }
-        val orderLookup = chapterTargets.mapIndexed { idx, img -> img.id to (idx + 1) }.toMap()
-        runBatchQueue(
-            queueIds = remainingIds,
-            preserveCompletedFrom = emptySet(),
-            pageOrderLookup = orderLookup,
-            onWebImageTranslated = onWebImageTranslated
-        )
-    }
-
     fun pauseBatchTranslation() {
         val currentStatus = _uiState.value.batchState.status
         if (currentStatus != BatchStatus.PROCESSING) return
@@ -1513,7 +1560,7 @@ class ReaderViewModel(
         pauseRequestedFlow.value = false
         activeTranslationJob?.cancel()
         activeTranslationJob = null
-        checkpointStore.clearCheckpoint()
+        enqueueWrite { checkpointStore.clearCheckpoint() }
         val done = state.batchState.completedCount
         val rem = state.batchState.remainingCount
         _uiState.update {
@@ -1559,6 +1606,7 @@ class ReaderViewModel(
             pauseRequestedFlow.value = false
             activeTranslationJob?.cancel()
             activeTranslationJob = null
+            enqueueWrite { checkpointStore.clearCheckpoint() }
             _uiState.update {
                 it.copy(isTranslating = false, isDocumentBatchActive = false, progressStage = "", activeStage = null)
             }
@@ -1614,9 +1662,14 @@ class ReaderViewModel(
                         abortedByNavigation = true
                         break
                     }
-                    val target = currentState.detectedImages.firstOrNull { it.id == targetId } ?: continue
+                    val target = currentState.detectedImages.firstOrNull { it.id == targetId }
+                    if (target == null) {
+                        _uiState.update { it.copy(batchState = it.batchState.markFailed(targetId, "Page no longer available")) }
+                        continue
+                    }
                     val targetChapterCanon = WebChapterSessionFilter.canonicalChapterUrl(target.sourceState.pageUrl)
                     if (sessionChapterCanon.isNotBlank() && targetChapterCanon.isNotBlank() && targetChapterCanon != sessionChapterCanon) {
+                        _uiState.update { it.copy(batchState = it.batchState.markFailed(targetId, "Chapter changed")) }
                         continue
                     }
                     if (target.isTranslated) {
@@ -1645,6 +1698,7 @@ class ReaderViewModel(
                         candidateUrls = target.sourceState.candidateUrls,
                         refererUrl = activeUrl,
                         userAgent = _uiState.value.webViewUserAgent,
+                    privateMode = _uiState.value.config.incognitoMode,
                         bypassHttpCache = true
                     )
                     if (selection == null) {
@@ -1688,7 +1742,7 @@ class ReaderViewModel(
                     val res = repository.translateImage(
                         originalBitmap = selection.bitmap,
                         config = currentCfg,
-                        sourceUrl = selection.resolvedUrl.ifBlank { activeUrl },
+                        sourceUrl = activeUrl,
                         pageTitle = "$pageBaseTitle ($pageOrd)",
                         sessionGroup = webSessionGroup,
                         pageOrder = pageOrd,
@@ -1697,6 +1751,10 @@ class ReaderViewModel(
                         onBeforeRemoteCall = { awaitIfPaused() },
                         onStageProgress = { stage -> applyStageProgress(stage, batchPrefix = prefix) }
                     )
+                    if (_uiState.value.detectedImages.none { it.id == targetId && it.sourceState.version == target.sourceState.version }) {
+                        _uiState.update { it.copy(batchState = it.batchState.markFailed(targetId, "Page changed. Retry translation.")) }
+                        continue
+                    }
 
                     when (res) {
                         is NetworkResult.Success -> {
@@ -1704,17 +1762,17 @@ class ReaderViewModel(
                             mergeAutoGlossary(webSeriesKey, res.data.glossaryUpdates, currentCfg)
                             if (res.data.historyId <= 0) {
                                 val order = runCatching { ReadingOrder.valueOf(res.data.readingOrder) }.getOrDefault(ReadingOrder.RTL)
-                                incognitoWebPages[target.id] = InMemoryTranslatedPage(
+                                rememberWebPage(target.id, InMemoryTranslatedPage(
                                     originalBitmap = selection.bitmap,
                                     translatedBitmap = res.data.translatedBitmap,
                                     regions = res.data.regions,
                                     readingOrder = order,
                                     title = "$pageBaseTitle ($pageOrd)",
-                                    sourceUrl = selection.resolvedUrl.ifBlank { activeUrl },
+                                    sourceUrl = activeUrl,
                                     sessionGroup = webSessionGroup,
                                     pageOrder = pageOrd,
                                     metrics = res.data.metrics
-                                )
+                                ))
                             }
                             val outputState = TranslatedOutputState(
                                 renderedDataUri = res.data.dataUri,
@@ -1740,7 +1798,7 @@ class ReaderViewModel(
                                     selectedWebImageIds = st.selectedWebImageIds - target.id
                                 )
                             }
-                            onWebImageTranslated(target.id, res.data.dataUri)
+                            if (res.data.dataUri.isNotBlank()) onWebImageTranslated(target.id, res.data.dataUri)
                             if (batchSnapshot.totalCount > 1 && activeUrl.startsWith("http")) {
                                 persistWebCheckpoint(activeUrl, nextBatch)
                             }
@@ -1780,7 +1838,7 @@ class ReaderViewModel(
                     }
                 } else {
                     if (finishedBatch.failedCount == 0) {
-                        checkpointStore.clearCheckpoint()
+                        enqueueWrite { checkpointStore.clearCheckpoint() }
                     }
                     val hasDeepSeek = _uiState.value.config.keyFor(ApiProvider.DEEPSEEK).isNotBlank()
                     val dsFallback = if (safetyBlockedIds.isNotEmpty() && hasDeepSeek) {
@@ -1811,6 +1869,7 @@ class ReaderViewModel(
                     }
                 }
             } catch (_: CancellationException) {
+                if (activeTranslationJob !== webJob) return@launch
                 val snap = _uiState.value.batchState
                 _uiState.update {
                     it.copy(
@@ -1834,7 +1893,7 @@ class ReaderViewModel(
     private fun persistDocumentCheckpoint(doc: ComicDocumentSession, batch: BatchTranslationState) {
         if (_uiState.value.config.incognitoMode) return
         if (batch.totalCount <= 1 && !batch.isRunningOrPaused) return
-        viewModelScope.launch(Dispatchers.IO) {
+        enqueueWrite {
             val docRaw = runCatching { docJson.encodeToString(doc) }.getOrDefault("")
             checkpointStore.saveCheckpoint(
                 SavedBatchCheckpoint(
@@ -1852,16 +1911,18 @@ class ReaderViewModel(
 
     private fun persistWebCheckpoint(url: String, batch: BatchTranslationState) {
         if (_uiState.value.config.incognitoMode) return
-        checkpointStore.saveCheckpoint(
-            SavedBatchCheckpoint(
-                kind = "WEB",
-                sourceIdentifier = url,
-                displayTitle = derivePageTitle(url),
-                queuedKeys = batch.queuedIds,
-                completedKeys = batch.completedIds.toList(),
-                failedKeys = batch.failedIds
+        enqueueWrite {
+            checkpointStore.saveCheckpoint(
+                SavedBatchCheckpoint(
+                    kind = "WEB",
+                    sourceIdentifier = url,
+                    displayTitle = derivePageTitle(url),
+                    queuedKeys = batch.queuedIds,
+                    completedKeys = batch.completedIds.toList(),
+                    failedKeys = batch.failedIds
+                )
             )
-        )
+        }
     }
 
     private suspend fun awaitIfPaused() {
@@ -1894,6 +1955,7 @@ class ReaderViewModel(
         }
         _uiState.update {
             it.copy(
+                activeTab = AppTab.LIBRARY,
                 libraryReaderSession = LibraryReaderSession(
                     groupKey = group.groupKey,
                     title = group.title,
@@ -1927,8 +1989,8 @@ class ReaderViewModel(
     }
 
     fun continueChapterInWebReader(url: String) {
-        val normIncoming = url.substringBefore('#').trimEnd('/')
-        val normCurrent = _uiState.value.currentUrl?.substringBefore('#')?.trimEnd('/').orEmpty()
+        val normIncoming = WebChapterSessionFilter.canonicalChapterUrl(url)
+        val normCurrent = WebChapterSessionFilter.canonicalChapterUrl(_uiState.value.currentUrl)
         _uiState.update { it.copy(libraryReaderSession = null, activeTab = AppTab.READER) }
         if (normIncoming.isNotBlank() && normIncoming != normCurrent) {
             loadUrl(url)
@@ -1951,7 +2013,7 @@ class ReaderViewModel(
                                 historyId = -1L,
                                 webImageId = state.lastTranslatedWebImageId,
                                 title = state.standaloneSourceLabel ?: "Incognito Page",
-                                readingOrder = ReadingOrder.RTL,
+                            readingOrder = state.standaloneDocIndex?.let { temporaryDocPages[it]?.readingOrder } ?: ReadingOrder.RTL,
                                 originalBitmap = state.standaloneOriginalBitmap,
                                 previewBitmap = state.standaloneTranslatedBitmap ?: state.standaloneOriginalBitmap,
                                 regions = state.lastTranslatedRegions
@@ -1959,7 +2021,7 @@ class ReaderViewModel(
                         )
                     }
                 }
-                memWeb != null -> {
+                memWeb != null && memWeb.regions.isNotEmpty() -> {
                     _uiState.update {
                         it.copy(
                             editorSession = ActiveEditorSession(
@@ -1975,16 +2037,15 @@ class ReaderViewModel(
                     }
                 }
                 else -> {
-                    _uiState.update { it.copy(statusMessage = "Translate a page first before editing regions.") }
+                    _uiState.update { it.copy(statusMessage = "No editable regions. For PC translations use JSON mode.") }
                 }
             }
             return
         }
-        viewModelScope.launch {
-            val entity = repository.getHistoryItem(id)
-            if (entity != null) {
-                openEditor(entity, _uiState.value.lastTranslatedWebImageId)
-            }
+        editorJob?.cancel()
+        editorJob = viewModelScope.launch {
+            val entity = repository.getHistoryItem(id) ?: return@launch
+            openEditor(entity, state.lastTranslatedWebImageId)
         }
     }
 
@@ -1994,21 +2055,33 @@ class ReaderViewModel(
     }
 
     fun openEditor(entity: TranslationHistoryEntity, webImageId: String? = null) {
-        viewModelScope.launch {
+        editorJob?.cancel()
+        editorJob = viewModelScope.launch {
+            val page = repository.getHistoryItem(entity.id)
+            if (page == null) {
+                _uiState.update { it.copy(statusMessage = "No editable regions. For PC translations use JSON mode.") }
+                return@launch
+            }
             val (origBmp, previewBmp, regions) = withContext(Dispatchers.IO) {
                 Triple(
-                    BitmapFactory.decodeFile(entity.originalImagePath),
-                    BitmapFactory.decodeFile(entity.renderedImagePath),
-                    repository.decodeRegionsJson(entity.regionsJson)
+                    BitmapFactory.decodeFile(page.originalImagePath),
+                    BitmapFactory.decodeFile(page.renderedImagePath),
+                    repository.decodeRegionsJson(page.regionsJson)
                 )
             }
-            val order = runCatching { ReadingOrder.valueOf(entity.readingOrder) }.getOrDefault(ReadingOrder.RTL)
+            if (regions.isEmpty() || origBmp == null || previewBmp == null) {
+                _uiState.update { it.copy(statusMessage = "No editable regions or missing page. For PC translations use JSON mode.") }
+                return@launch
+            }
+            val order = runCatching { ReadingOrder.valueOf(page.readingOrder) }.getOrDefault(ReadingOrder.RTL)
             _uiState.update {
                 it.copy(
                     editorSession = ActiveEditorSession(
-                        historyId = entity.id,
+                        historyId = page.id,
                         webImageId = webImageId,
-                        title = entity.pageTitle,
+                        title = page.pageTitle,
+                        targetLanguage = page.backendMode.removePrefix("edited:").split(':').getOrNull(1)
+                            ?.takeIf { it in TranslationConfig.translationTargets },
                         readingOrder = order,
                         originalBitmap = origBmp,
                         previewBitmap = previewBmp,
@@ -2020,16 +2093,16 @@ class ReaderViewModel(
     }
 
     fun closeEditor() {
+        editorJob?.cancel()
         _uiState.update { it.copy(editorSession = null) }
     }
 
     fun reTranslateEditorRegion(
         regionId: Int,
-        currentRegions: List<DetectedRegion>,
-        onWebImageUpdated: (imageId: String, dataUri: String) -> Unit
+        currentRegions: List<DetectedRegion>
     ) {
         val session = _uiState.value.editorSession ?: return
-        val config = _uiState.value.config
+        val config = _uiState.value.config.let { it.copy(targetLanguage = session.targetLanguage ?: it.targetLanguage) }
         if (!hasRequiredCredentials(config)) return
         val target = currentRegions.firstOrNull { it.id == regionId } ?: return
         if (target.originalText.isBlank()) {
@@ -2037,7 +2110,8 @@ class ReaderViewModel(
             return
         }
 
-        viewModelScope.launch {
+        editorJob?.cancel()
+        editorJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(editorSession = session.copy(regions = currentRegions, reTranslatingRegionId = regionId))
             }
@@ -2056,7 +2130,7 @@ class ReaderViewModel(
                     _uiState.update {
                         it.copy(editorSession = it.editorSession?.copy(regions = updatedRegions, reTranslatingRegionId = null))
                     }
-                    applyRegionEdits(updatedRegions, onWebImageUpdated)
+                    applyRegionEdits(updatedRegions)
                 }
                 is NetworkResult.Error -> {
                     _uiState.update {
@@ -2072,35 +2146,37 @@ class ReaderViewModel(
     }
 
     fun applyRegionEdits(
-        updatedRegions: List<DetectedRegion>,
-        onWebImageUpdated: (imageId: String, dataUri: String) -> Unit
+        updatedRegions: List<DetectedRegion>
     ) {
         val session = _uiState.value.editorSession ?: return
-        viewModelScope.launch {
-            val activeConfig = _uiState.value.config
-            val needsDataUri = session.webImageId != null
+        editorJob?.cancel()
+        editorJob = viewModelScope.launch {
+            val activeConfig = _uiState.value.config.let { it.copy(targetLanguage = session.targetLanguage ?: it.targetLanguage) }
+            val needsDataUri = session.webImageId != null && session.historyId < 0
             val res = if (session.historyId < 0 && session.originalBitmap != null) {
                 repository.reRenderInMemoryPage(session.originalBitmap, updatedRegions, activeConfig, includeDataUri = needsDataUri)
             } else {
                 repository.reRenderEditedPage(session.historyId, updatedRegions, activeConfig, includeDataUri = needsDataUri)
             }
             res.onSuccess { (newBmp, dataUri) ->
+                val freshEntity = if (session.historyId > 0) repository.getHistoryItem(session.historyId) else null
+                if (_uiState.value.editorSession !== session) return@launch
+                var tempEditPath: String? = null
                 session.webImageId?.let { webId ->
-                    onWebImageUpdated(webId, dataUri)
                     incognitoWebPages[webId]?.let { prev ->
                         incognitoWebPages[webId] = prev.copy(translatedBitmap = newBmp, regions = updatedRegions)
                     }
                 }
-                if (session.historyId < 0) {
-                    val doc = _uiState.value.activeDocumentSession
-                    val docKey = incognitoDocPages.entries.firstOrNull { (_, v) ->
-                        v.title == session.title || v.originalBitmap === session.originalBitmap
-                    }?.key
-                    if (doc != null && docKey != null) {
-                        incognitoDocPages[docKey]?.let { prev ->
-                            incognitoDocPages[docKey] = prev.copy(translatedBitmap = newBmp, regions = updatedRegions)
-                        }
+                val docIndex = _uiState.value.standaloneDocIndex
+                if (session.historyId < 0 && docIndex != null && session.webImageId == null) {
+                    val previous = temporaryDocPages[docIndex] ?: return@launch
+                    tempEditPath = try {
+                        ImageExporter.saveInternalPng(getApplication(), newBmp, "edit", temporary = true)
+                    } catch (_: Exception) {
+                        _uiState.update { it.copy(statusMessage = "Could not save temporary page.") }
+                        return@launch
                     }
+                    temporaryDocPages[docIndex] = previous.copy(regions = updatedRegions)
                 }
                 val updatedDetected = session.webImageId?.let { webId ->
                     _uiState.value.detectedImages.map { item ->
@@ -2109,6 +2185,7 @@ class ReaderViewModel(
                             item.copy(
                                 outputState = prevOut.copy(
                                     renderedDataUri = dataUri,
+                                    renderedFilePath = freshEntity?.renderedImagePath.orEmpty(),
                                     sourceVersion = item.sourceState.version,
                                     domSyncStatus = DomSyncStatus.PENDING,
                                     errorMessage = null
@@ -2121,7 +2198,6 @@ class ReaderViewModel(
                     _uiState.value.standaloneOriginalBitmap != null
                 ) newBmp else _uiState.value.standaloneTranslatedBitmap
 
-                val freshEntity = if (session.historyId > 0) repository.getHistoryItem(session.historyId) else null
                 val updatedLibSession = _uiState.value.libraryReaderSession?.let { lib ->
                     if (freshEntity != null) {
                         lib.copy(pages = lib.pages.map { p -> if (p.id == freshEntity.id) freshEntity else p })
@@ -2131,6 +2207,10 @@ class ReaderViewModel(
                     if (freshEntity != null) {
                         doc.copy(pages = doc.pages.map { p ->
                             if (p.historyId == freshEntity.id) p.copy(renderedImagePath = freshEntity.renderedImagePath) else p
+                        })
+                    } else if (tempEditPath != null) {
+                        doc.copy(pages = doc.pages.map { p ->
+                            if (p.pageIndex == docIndex) p.copy(renderedImagePath = tempEditPath) else p
                         })
                     } else doc
                 }
@@ -2177,9 +2257,14 @@ class ReaderViewModel(
             return
         }
         val memPage = webImgId?.let { incognitoWebPages[it] }
+        val docIndex = state.standaloneDocIndex
+        val doc = state.activeDocumentSession?.takeIf { docIndex != null }
+        val temporaryPage = temporaryDocPages[docIndex]
         val sourceUrl = memPage?.sourceUrl?.takeIf { it.isNotBlank() }
+            ?: doc?.let { "doc://${it.sessionId}/$docIndex" }
             ?: "local://${state.standaloneSourceLabel ?: "image"}"
         val sessionGrp = memPage?.sessionGroup?.takeIf { it.isNotBlank() }
+            ?: doc?.let { "doc:${it.sessionId}:${it.title}" }
             ?: "local:${state.standaloneSourceLabel ?: "Imported"}"
         val title = memPage?.title?.takeIf { it.isNotBlank() }
             ?: state.standaloneSourceLabel
@@ -2194,10 +2279,12 @@ class ReaderViewModel(
                     sourceUrl = sourceUrl,
                     pageTitle = title,
                     sessionGroup = sessionGrp,
-                    pageOrder = memPage?.pageOrder ?: 0,
+                    pageOrder = memPage?.pageOrder ?: docIndex?.plus(1) ?: 0,
+                    readingOrder = memPage?.readingOrder ?: temporaryPage?.readingOrder ?: ReadingOrder.RTL,
                     metrics = state.lastMetrics ?: PipelineMetrics()
                 )
             }.onSuccess { saved ->
+                if (_uiState.value.standaloneTranslatedBitmap !== transBmp) return@onSuccess
                 if (webImgId != null && memPage != null) {
                     incognitoWebPages[webImgId] = memPage.copy(savedHistoryId = saved.id)
                 }
@@ -2210,6 +2297,9 @@ class ReaderViewModel(
                         }
                     } else s.detectedImages
                     s.copy(
+                        activeDocumentSession = if (docIndex != null && doc != null && s.activeDocumentSession?.sessionId == doc.sessionId)
+                            updateDocumentPageStatus(s.activeDocumentSession, docIndex, true, saved.id, saved.renderedImagePath, null)
+                        else s.activeDocumentSession,
                         detectedImages = updatedImgs,
                         lastTranslatedHistoryId = saved.id,
                         statusMessage = "Saved to Library!"
@@ -2383,18 +2473,28 @@ class ReaderViewModel(
     }
 
     fun clearAllHistory() {
+        stopBatchTranslationIfRunning()
+        documentOpenJob?.cancel()
+        closeEditor()
+        enqueueWrite { checkpointStore.clearCheckpoint() }
         viewModelScope.launch {
             repository.clearAllHistory()
             seriesAutoCast.clear()
             contextCarryover.clear()
-            incognitoDocPages.clear()
+            temporaryDocPages.clear()
             incognitoWebPages.clear()
             withContext(Dispatchers.IO) {
-                secureStorage.clearAllSeriesGlossaries()
+                secureStorage?.clearAllSeriesGlossaries()
+                ComicDocumentManager.clearTemporaryDocuments(getApplication())
+                java.io.File(getApplication<Application>().filesDir, "doc_staging")
+                    .listFiles()?.forEach { if (it.isFile) it.delete() }
             }
             _uiState.update {
                 it.copy(
                     libraryReaderSession = null,
+                    activeDocumentSession = null,
+                    isDocumentGalleryOpen = false,
+                    recoverableCheckpoint = null,
                     lastTranslatedHistoryId = null,
                     statusMessage = "Library cache & pages cleared."
                 )
@@ -2404,25 +2504,40 @@ class ReaderViewModel(
 
     fun updateConfig(newConfig: TranslationConfig, showMessage: Boolean = true) {
         val prevIncognito = _uiState.value.config.incognitoMode
-        if (prevIncognito != newConfig.incognitoMode) {
-            incognitoDocPages.clear()
-            incognitoWebPages.clear()
-        }
-        if (!prevIncognito && newConfig.incognitoMode) {
+        if (newConfig.targetLanguage != _uiState.value.config.targetLanguage) {
+            stopBatchTranslationIfRunning()
             seriesAutoCast.clear()
             contextCarryover.clear()
-            checkpointStore.clearCheckpoint()
+            activeSeriesKey = ""
+        }
+        if (prevIncognito != newConfig.incognitoMode) {
+            temporaryDocPages.clear()
+            incognitoWebPages.clear()
+            documentOpenJob?.cancel()
+            exitReaderToEmptyState()
+            closeEditor()
+            activeSeriesKey = ""
+            _uiState.update { it.copy(activeDocumentSession = null, isDocumentGalleryOpen = false,
+                selectedDocPageIndices = emptySet(), isDocumentBatchActive = false, recoverableCheckpoint = null) }
+            enqueueWrite { ComicDocumentManager.clearTemporaryDocuments(getApplication()) }
+            seriesAutoCast.clear()
+            contextCarryover.clear()
+            enqueueWrite { checkpointStore.clearCheckpoint() }
         }
         _uiState.update {
             it.copy(
                 config = newConfig,
                 recoverableCheckpoint = if (newConfig.incognitoMode) null else it.recoverableCheckpoint,
-                statusMessage = if (showMessage) "Settings saved." else it.statusMessage
+                statusMessage = when {
+                    secureStorage == null -> "Secure storage unavailable. Settings and keys are temporary."
+                    showMessage -> "Settings saved."
+                    else -> it.statusMessage
+                }
             )
         }
         // Persist to EncryptedSharedPreferences on IO thread to avoid blocking main thread
-        viewModelScope.launch(Dispatchers.IO) {
-            secureStorage.saveConfig(newConfig)
+        enqueueWrite {
+            secureStorage?.saveConfig(newConfig)
         }
     }
 
@@ -2431,10 +2546,6 @@ class ReaderViewModel(
 
     suspend fun testSelfHostedServer(serverUrl: String): NetworkResult<String> =
         repository.testSelfHostedServer(serverUrl)
-
-    fun openQuickSetup() {
-        _uiState.update { it.copy(isQuickSetupOpen = true) }
-    }
 
     fun closeQuickSetup() {
         _uiState.update { it.copy(isQuickSetupOpen = false) }
@@ -2445,6 +2556,10 @@ class ReaderViewModel(
     }
 
     private fun hasRequiredCredentials(config: TranslationConfig): Boolean {
+        config.targetError()?.let { error ->
+            _uiState.update { it.copy(statusMessage = error) }
+            return false
+        }
         if (config.processingMode == ProcessingMode.MOBILE_HYBRID && config.apiKey.isBlank()) {
             _uiState.update {
                 it.copy(
@@ -2471,8 +2586,8 @@ class ReaderViewModel(
                 statusMessage = if (isNowAllowlisted) "Ad blocking paused for $host" else "Ad blocking enabled for $host"
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            secureStorage.saveConfig(nextConfig)
+        enqueueWrite {
+            secureStorage?.saveConfig(nextConfig)
         }
     }
 
@@ -2499,13 +2614,16 @@ class ReaderViewModel(
 
         seriesAutoCast.clear()
         contextCarryover.clear()
-        if (key.isNotBlank()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                secureStorage.clearSeriesGlossary(key)
+        if (key.isNotBlank() && !state.config.incognitoMode) {
+            enqueueWrite {
+                secureStorage?.clearSeriesGlossary(glossaryKey(key, state.config))
             }
         }
         _uiState.update { it.copy(statusMessage = "Series cast & gender memory reset.") }
     }
+
+    private fun glossaryKey(key: String, config: TranslationConfig): String =
+        if (config.targetLanguage == "English") key else "${config.targetLanguage}:$key"
 
     private fun ensureSeriesCastLoaded(seriesKey: String, base: TranslationConfig) {
         if (seriesKey.isBlank() || activeSeriesKey == seriesKey) return
@@ -2513,7 +2631,7 @@ class ReaderViewModel(
         seriesAutoCast.clear()
         if (base.incognitoMode) return
 
-        val saved = secureStorage.loadSeriesGlossary(seriesKey)
+        val saved = secureStorage?.loadSeriesGlossary(glossaryKey(seriesKey, base)).orEmpty()
         saved.lines().forEach { line ->
             val trimmed = line.trim()
             if (trimmed.isBlank()) return@forEach
@@ -2596,8 +2714,8 @@ class ReaderViewModel(
             val serialized = seriesAutoCast.values
                 .take(MAX_SERIES_CAST_ENTRIES)
                 .joinToString("\n") { "${it.source}\t${it.translation}\t${it.genderNote}" }
-            viewModelScope.launch(Dispatchers.IO) {
-                secureStorage.saveSeriesGlossary(seriesKey, serialized)
+            enqueueWrite {
+                secureStorage?.saveSeriesGlossary(glossaryKey(seriesKey, config), serialized)
             }
         }
     }
@@ -2643,6 +2761,7 @@ class ReaderViewModel(
     override fun onCleared() {
         super.onCleared()
         activeTranslationJob?.cancel()
+        ComicDocumentManager.clearTemporaryDocuments(getApplication())
         contextCarryover.clear()
         seriesAutoCast.clear()
         repository.close()

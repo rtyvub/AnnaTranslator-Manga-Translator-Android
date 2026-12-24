@@ -135,6 +135,11 @@ class PipelineRegressionFixTest {
     }
 
     @Test
+    fun smallTallImageUsesOneWindow() {
+        assertEquals(600, VerticalStripSplitter.computeWindows(300, 600).single().sliceHeightPx)
+    }
+
+    @Test
     fun `portrait manga pages slice into two overlapping vertical windows while tiny pages stay single slice`() {
         val portraitWindows = VerticalStripSplitter.computeWindows(725, 1024)
         assertEquals(2, portraitWindows.size)

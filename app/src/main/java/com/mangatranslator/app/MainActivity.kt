@@ -37,10 +37,12 @@ class MainActivity : ComponentActivity() {
         requestOptimalRefreshRate()
         com.mangatranslator.app.webview.AdBlocker.initialize(applicationContext)
 
-        handleIncomingIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
+            LaunchedEffect(uiState.settingsReady) {
+                if (uiState.settingsReady && savedInstanceState == null) handleIncomingIntent(intent)
+            }
             val isDarkTheme = when (uiState.config.appThemeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
                 AppThemeMode.LIGHT -> false
@@ -115,7 +117,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+        setIntent(intent)
+        if (viewModel.uiState.value.settingsReady) handleIncomingIntent(intent)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -155,18 +158,6 @@ class MainActivity : ComponentActivity() {
             if (extractedUrl != null && com.mangatranslator.app.webview.AdBlocker.isSafeHttpWebUrl(extractedUrl)) {
                 viewModel.loadUrl(extractedUrl)
                 return
-            }
-            if (sharedText.contains("file://", ignoreCase = true) ||
-                sharedText.contains("javascript:", ignoreCase = true)
-            ) {
-                viewModel.loadUrl(sharedText.trim())
-            }
-        }
-
-        if (intent.action == Intent.ACTION_VIEW) {
-            val viewUriStr = intent.dataString?.trim()
-            if (!viewUriStr.isNullOrBlank()) {
-                viewModel.loadUrl(viewUriStr)
             }
         }
     }

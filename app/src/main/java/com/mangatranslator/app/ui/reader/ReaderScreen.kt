@@ -161,6 +161,7 @@ fun ReaderScreen(
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
+    if (!uiState.settingsReady) return
     val historyItems by viewModel.historyItems.collectAsState()
     val libraryGroups by viewModel.libraryGroups.collectAsState()
 
@@ -173,6 +174,25 @@ fun ReaderScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewClientRef by remember { mutableStateOf<MangaWebViewClient?>(null) }
+    val supportsProfiles = remember {
+        androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        if (supportsProfiles) {
+            val profiles = androidx.webkit.ProfileStore.getInstance()
+            profiles.allProfileNames.filter { it.startsWith("anna_private_") }.forEach { name ->
+                // A loaded profile can only be removed after process restart.
+                runCatching { profiles.deleteProfile(name) }
+            }
+        }
+        onDispose {
+            webViewRef?.let { browser ->
+                (browser.parent as? ViewGroup)?.removeView(browser)
+                browser.stopLoading()
+                browser.destroy()
+            }
+        }
+    }
     var mobileDefaultUa by remember { mutableStateOf<String?>(null) }
     var factoryInitialLoadedUrl by remember { mutableStateOf<String?>(null) }
     var showQuickControls by remember { mutableStateOf(false) }
@@ -200,6 +220,20 @@ fun ReaderScreen(
         if (destUri != null) {
             viewModel.exportActiveDocumentToPdf(destUri)
         }
+    }
+
+    var pendingExport by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingExport?.invoke()
+        else android.widget.Toast.makeText(context, "Storage permission is needed to save to Pictures.", android.widget.Toast.LENGTH_SHORT).show()
+        pendingExport = null
+    }
+    fun exportPng(action: () -> Unit) {
+        val write = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+        if (android.os.Build.VERSION.SDK_INT < 29 && context.checkSelfPermission(write) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingExport = action
+            permission.launch(write)
+        } else action()
     }
 
     LaunchedEffect(uiState.statusMessage) {
@@ -262,10 +296,23 @@ fun ReaderScreen(
         uiState.detectedImages.forEach { target ->
             val output = target.outputState
             if (target.isTranslated && output != null && output.domSyncStatus == DomSyncStatus.PENDING) {
+                val uri = output.renderedDataUri.ifBlank {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            "data:image/png;base64," + android.util.Base64.encodeToString(
+                                java.io.File(output.renderedFilePath).readBytes(), android.util.Base64.NO_WRAP
+                            )
+                        }.getOrDefault("")
+                    }
+                }
+                if (uri.isBlank()) {
+                    viewModel.markDomSyncResult(target.id, target.sourceState.version, false, "Missing page")
+                    return@forEach
+                }
                 client.replaceImageInDom(
                     webView = wv,
                     imageId = target.id,
-                    dataUri = output.renderedDataUri,
+                    dataUri = uri,
                     fallbackOriginalSrc = target.originalSrc
                 ) { success, reason ->
                     viewModel.markDomSyncResult(target.id, target.sourceState.version, success, reason)
@@ -327,27 +374,13 @@ fun ReaderScreen(
             reTranslatingRegionId = session.reTranslatingRegionId,
             onBack = { viewModel.closeEditor() },
             onReTranslateRegion = { regionId, currentRegions ->
-                viewModel.reTranslateEditorRegion(regionId, currentRegions) { imageId, dataUri ->
-                    val client = webViewClientRef
-                    val webView = webViewRef
-                    if (client != null && webView != null) {
-                        val orig = uiState.detectedImages.firstOrNull { it.id == imageId }?.originalSrc.orEmpty()
-                        client.replaceImageInDom(webView, imageId, dataUri, orig)
-                    }
-                }
+                    viewModel.reTranslateEditorRegion(regionId, currentRegions)
             },
             onRunOcrForBox = { box2d -> viewModel.runOcrOnEditorRegion(box2d) },
             onRegionsUpdated = { updatedRegions ->
-                viewModel.applyRegionEdits(updatedRegions) { imageId, dataUri ->
-                    val client = webViewClientRef
-                    val webView = webViewRef
-                    if (client != null && webView != null) {
-                        val orig = uiState.detectedImages.firstOrNull { it.id == imageId }?.originalSrc.orEmpty()
-                        client.replaceImageInDom(webView, imageId, dataUri, orig)
-                    }
-                }
+                    viewModel.applyRegionEdits(updatedRegions)
             },
-            onExportPng = { viewModel.exportCurrentOrHistory() },
+            onExportPng = { exportPng { viewModel.exportCurrentOrHistory() } },
             onSharePng = { viewModel.shareCurrentOrHistory() }
         )
         return
@@ -574,14 +607,7 @@ fun ReaderScreen(
                             onRemoveBookmark = { url -> viewModel.removeBookmark(url) },
                             onPickImage = { imagePickerLauncher.launch("image/*") },
                             onPasteImage = { viewModel.pasteImageFromClipboard() },
-                            onPickDocument = {
-                                val doc = uiState.activeDocumentSession
-                                if (doc != null) {
-                                    viewModel.openActiveDocumentGallery()
-                                } else {
-                                    launchDocumentPicker()
-                                }
-                            },
+                            onPickDocument = { launchDocumentPicker() },
                             onResumeOpenDocument = { viewModel.openActiveDocumentGallery() },
                             onLoadSampleManga = { viewModel.loadBundledSampleAsset("samples/sample_manga.png", "Sample Manga Page") },
                             onLoadSampleWebtoon = { viewModel.loadBundledSampleAsset("samples/sample_webtoon.png", "Sample Webtoon Strip") },
@@ -637,7 +663,10 @@ fun ReaderScreen(
                                 }
                             }
 
-                            activeUrl != null -> {
+                        activeUrl != null && config.incognitoMode && !supportsProfiles -> {
+                            Text("Private browsing requires an updated Android System WebView. You can still open local files.", modifier = Modifier.padding(24.dp))
+                        }
+                        activeUrl != null -> {
                                 AndroidView(
                                     factory = { ctx ->
                                         val existing = webViewRef
@@ -647,6 +676,9 @@ fun ReaderScreen(
                                             existing
                                         } else {
                                             WebView(ctx).apply {
+                                            if (config.incognitoMode) {
+                                                androidx.webkit.WebViewCompat.setProfile(this, "anna_private_" + java.util.UUID.randomUUID())
+                                            }
                                                 layoutParams = ViewGroup.LayoutParams(
                                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -654,7 +686,7 @@ fun ReaderScreen(
                                                 setBackgroundColor(readerCanvasColor.toArgb())
                                                 settings.apply {
                                                     javaScriptEnabled = true
-                                                    domStorageEnabled = true
+                                                    domStorageEnabled = !config.incognitoMode
                                                     allowFileAccess = false
                                                     allowContentAccess = false
                                                     @Suppress("DEPRECATION")
@@ -667,7 +699,7 @@ fun ReaderScreen(
                                                     displayZoomControls = false
                                                     setSupportMultipleWindows(true)
                                                     javaScriptCanOpenWindowsAutomatically = false
-                                                    cacheMode = WebSettings.LOAD_DEFAULT
+                                                    cacheMode = if (config.incognitoMode) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
                                                 }
                                                 val baseUa = settings.userAgentString
                                                 if (mobileDefaultUa == null) {
@@ -880,6 +912,7 @@ fun ReaderScreen(
                                                 }
 
                                                 val bridge = MangaJsBridge(
+                                            onOversize = { viewModel.reportOversizeChapter() },
                                                     onImagesFound = { detectedList ->
                                                         viewModel.onImagesDetected(detectedList)
                                                     },
@@ -1209,7 +1242,7 @@ fun ReaderScreen(
                     onContinueWebChapter = { url -> viewModel.continueChapterInWebReader(url) },
                     onExportGroupPdf = { group, destUri -> viewModel.exportLibraryGroupToPdf(group, destUri) },
                     onOpenEditor = { entity -> viewModel.openEditor(entity) },
-                    onExport = { entity -> viewModel.exportCurrentOrHistory(entity) },
+                    onExport = { entity -> exportPng { viewModel.exportCurrentOrHistory(entity) } },
                     onShare = { entity -> viewModel.shareCurrentOrHistory(entity) },
                     onDelete = { entity -> viewModel.deleteHistoryItem(entity) },
                     onClearAll = { viewModel.clearAllHistory() },
@@ -1292,7 +1325,7 @@ fun ReaderScreen(
                                 viewModel.translateActiveContent(null) { _, _ -> }
                             },
                             onEdit = { viewModel.openEditorForCurrentPage() },
-                            onSave = { viewModel.exportCurrentOrHistory() },
+                            onSave = { exportPng { viewModel.exportCurrentOrHistory() } },
                             onShare = { viewModel.shareCurrentOrHistory() }
                         )
                     }
@@ -1368,6 +1401,7 @@ fun ReaderScreen(
             failedIds = uiState.batchState.failedIds,
             currentRefererUrl = uiState.currentUrl,
             webViewUserAgent = uiState.webViewUserAgent,
+            privateMode = config.incognitoMode,
             onToggleSelect = { viewModel.toggleWebImageSelection(it) },
             onSelectAllRemaining = { viewModel.selectAllUntranslatedWebImages() },
             onClearSelection = { viewModel.clearWebImageSelection() },
@@ -3262,14 +3296,15 @@ private fun QuickReaderControlsSheet(
 
             Text("Target Language", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("English", "Hindi").forEach { lang ->
+                TranslationConfig.translationTargets.forEach { lang ->
                     FilterChip(
                         selected = config.targetLanguage == lang,
                         onClick = { onUpdateConfig(config.copy(targetLanguage = lang)) },
-                        label = { Text(lang, fontSize = 12.sp) }
+                        label = { Text(if (lang == "Turkish") "Türkçe" else lang, fontSize = 12.sp) }
                     )
                 }
             }
+            config.targetError()?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             if (config.targetLanguage == "Hindi") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3359,9 +3394,9 @@ private fun QuickReaderControlsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("RAM-Only Incognito Mode", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Incognito Mode", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        "Do not save new pages to Library",
+                        "Switching closes the reader. Temporary files may remain until restart.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

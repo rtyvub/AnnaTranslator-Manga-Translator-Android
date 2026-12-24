@@ -316,17 +316,20 @@ fun SettingsScreen(
             ) {
                 Text("Target Language", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("English", "Hindi").forEach { lang ->
+                    TranslationConfig.translationTargets.forEach { lang ->
                         FilterChip(
                             selected = targetLanguage == lang,
                             onClick = {
                                 targetLanguage = lang
                                 triggerAutoSave()
                             },
-                            label = { Text(lang, fontSize = 12.sp) }
+                            label = { Text(if (lang == "Turkish") "Türkçe" else lang, fontSize = 12.sp) }
                         )
                     }
                 }
+                    if (targetLanguage == "Turkish") {
+                        Text("For manga, choose Manga (Right → Left). Turkish reads left to right inside each bubble.", fontSize = 12.sp)
+                    }
                 if (targetLanguage == "Hindi") {
                     Text("Hindi Translation Style", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -348,6 +351,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+                buildCurrentConfig().targetError()?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
                 if (processingMode == ProcessingMode.MOBILE_HYBRID) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -543,8 +547,8 @@ fun SettingsScreen(
                     }
                 }
                 SwitchRow(
-                    title = "All-Caps English Lettering",
-                    subtitle = "Classic uppercase comic dialogue for English (Hindi & CJK always keep natural casing)",
+                    title = "All Caps (English / Turkish) Lettering",
+                    subtitle = "Classic uppercase comic dialogue for English and Turkish (Hindi & CJK always keep natural casing)",
                     checked = allCapsEnglish,
                     onCheckedChange = {
                         allCapsEnglish = it
@@ -644,7 +648,7 @@ fun SettingsScreen(
             val readerSummary = buildString {
                 append("${appThemeMode.label} Theme")
                 append(" · ")
-                append(if (autoSaveToGallery) "Gallery Auto-Save ON" else "Manual Save Only")
+                append(if (autoSaveToGallery) "Library Auto-Save ON" else "Manual Save Only")
                 append(" · ")
                 append(omnibarSearchEngine.label)
             }
@@ -675,9 +679,9 @@ fun SettingsScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 SwitchRow(
-                    title = "Auto-Save Translated Pages to Gallery",
+                    title = "Auto-Save to Library",
                     subtitle = if (autoSaveToGallery) {
-                        "Every translated page is saved to Library automatically"
+                        "Keep translated pages in your Library unless private mode is on"
                     } else {
                         "Pages stay in session memory only; use Save to Library when you want to keep one"
                     },
@@ -769,8 +773,8 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 SwitchRow(
-                    title = "RAM-Only Incognito Mode",
-                    subtitle = "Keep browsing and translations strictly in memory without saving new history, bookmarks, or disk cache.",
+                    title = "Incognito Mode",
+                    subtitle = "Closes the reader. No new Library entries, bookmarks or recovery. Isolated browser data and temporary documents may remain on disk until restart. Exports persist.",
                     checked = incognitoMode,
                     onCheckedChange = {
                         incognitoMode = it
@@ -888,8 +892,8 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it; serverTestResult = null },
-                        label = { Text("Server URL (LAN IP or HTTPS)") },
-                        placeholder = { Text("http://192.168.1.100:5003") },
+                        label = { Text("Server URL (HTTPS, .local or USB loopback)") },
+                        placeholder = { Text("https://translator.example.com") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1006,11 +1010,11 @@ fun SettingsScreen(
                     }
                 )
                 SwitchRow(
-                    title = "Vision Fallback When Local Finds 0 Regions",
+                    title = "Allow Gemini image uploads when detection or OCR is empty",
                     subtitle = if (selectedModelSpec.supportsVision) {
-                        "Falls back to multimodal API on extreme hand-lettered art"
+                        "If local reading finds no text, send a JPEG of the whole page to Gemini. Disabled in private mode."
                     } else {
-                        "Note: $modelName is text-only; Vision fallback requires Google Gemini"
+                        "Note: $modelName is text-only; image uploads require Google Gemini"
                     },
                     checked = multimodalFallback,
                     onCheckedChange = {

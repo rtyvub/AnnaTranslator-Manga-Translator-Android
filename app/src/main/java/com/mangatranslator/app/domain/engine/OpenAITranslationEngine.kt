@@ -155,11 +155,18 @@ class OpenAITranslationEngine(
         modelName: String
     ): NetworkResult<String> = withContext(Dispatchers.IO) {
         try {
-            val endpoint = ProviderRegistry.modelsListUrl(provider)
+            val payload = buildJsonObject {
+                put("model", modelName)
+                put("max_tokens", 8)
+                putJsonObject("thinking") { put("type", "disabled") }
+                putJsonArray("messages") {
+                    add(buildJsonObject { put("role", "user"); put("content", "Reply OK") })
+                }
+            }
             val reqBuilder = Request.Builder()
-                .url(endpoint)
+                .url(ProviderRegistry.chatCompletionsUrl(provider))
                 .addHeader("Authorization", "Bearer $apiKey")
-                .get()
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
 
             client.executeCancellableWithRetry(reqBuilder.build()) { code, isSuccessful, body ->
                 if (isSuccessful) {

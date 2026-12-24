@@ -2,7 +2,6 @@ package com.mangatranslator.app.imageprocessing
 
 import com.mangatranslator.app.domain.model.DetectedRegion
 import com.mangatranslator.app.domain.model.TextType
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -68,10 +67,11 @@ class TypesettingLayoutPlanner(
         pageWidth: Int,
         pageHeight: Int,
         regions: List<DetectedRegion>,
-        allCapsEnglish: Boolean = false
+        allCapsEnglish: Boolean = false,
+        targetLanguage: String = "English"
     ): List<TypographyPlan> {
         val visible = regions.filter { !it.isHidden && it.englishTranslation.trim().isNotBlank() }
-        if (visible.isEmpty() || pageWidth <= 0 || pageHeight <= 0) return emptyList()
+        if (visible.isEmpty() || pageWidth < 16 || pageHeight < 16) return emptyList()
 
         val pageMinDim = min(pageWidth, pageHeight).toFloat()
         val dialogueCapBase = (pageMinDim * 0.032f).coerceIn(16f, 44f)
@@ -88,7 +88,11 @@ class TypesettingLayoutPlanner(
                     (expressive && rawText.length <= 20) ||
                     (allCapsEnglish && region.textType == TextType.DIALOGUE)
                 )
-            val displayText = if (shouldUppercase) rawText.uppercase() else rawText
+            val displayText = when {
+                !shouldUppercase -> rawText
+                targetLanguage == "Turkish" -> rawText.uppercase(java.util.Locale.forLanguageTag("tr"))
+                else -> rawText.uppercase()
+            }
 
             val box = region.toNormalizedBox()
             val shiftX = region.offsetXNorm * pageWidth
@@ -547,6 +551,5 @@ class TypesettingLayoutPlanner(
             return false
         }
 
-        fun roundUpInt(v: Float): Int = ceil(v.toDouble()).toInt()
     }
 }

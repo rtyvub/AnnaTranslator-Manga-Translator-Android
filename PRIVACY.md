@@ -16,11 +16,12 @@ AnnaTranslator is built to keep your reading private. There are no developer ser
   * DeepL (`api-free.deepl.com` / `api.deepl.com`)
   * Sarvam AI (`api.sarvam.ai`)
   Check the privacy policy of whichever AI provider API key you choose to use.
+* **Optional Gemini image fallback:** If you opt in and local detection or OCR finds no text, AnnaTranslator may send a JPEG of the entire page to Gemini. This is off by default.
 * **Optional Self-Hosted PC Mode:** If you enable Self-Hosted PC GPU mode, images are sent only to the local Wi-Fi or HTTPS address you enter.
 * **Built-In Browser & Filter Lists:** Pages you visit load directly in Android WebView with bundled ad and tracker blocking turned on. EasyList/EasyPrivacy filter updates (`easylist.to`) are only downloaded if you tap Update in Settings.
 
 ## 3. Incognito Mode
-When **Incognito Mode** is enabled, translated pages, library entries, WebView cache/history/cookies, and batch checkpoints are kept out of persistent app storage (note that your chosen external AI API provider still receives the dialogue text required to translate).
+Switching Incognito Mode closes the active reader. Incognito skips new Library entries, bookmarks and recovery checkpoints. It uses a separate WebView profile on supported devices. Isolated browser data and temporary documents or rendered pages can still reside on disk and are cleaned up on subsequent app starts. Files you explicitly export persist. Your chosen translation provider still receives the recognized text and translation context. Gemini image fallback is disabled in Incognito.
 
 ## 4. Zero Ads & Zero Developer Tracking
 AnnaTranslator includes zero third-party advertising SDKs, crash telemetry SDKs, or developer analytics. As documented by Google for Android ML Kit Text Recognition (`com.google.mlkit:text-recognition-*`), Google's bundled ML Kit runtime automatically sends basic device and app performance diagnostics (encrypted in transit via HTTPS) for SDK health monitoring; no user images or recognized comic text are ever included.

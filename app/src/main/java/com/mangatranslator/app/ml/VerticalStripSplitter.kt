@@ -21,7 +21,7 @@ object VerticalStripSplitter {
         if (width <= 0 || height <= 0) return emptyList()
         val aspectRatio = height.toFloat() / width
         // Low-resolution or near-square pages fit comfortably inside a single 640x640 detector pass
-        if (aspectRatio <= 1.9f && (height < 900 || aspectRatio <= 1.32f)) {
+        if (height < 720 || aspectRatio <= 1.9f && (height < 900 || aspectRatio <= 1.32f)) {
             return listOf(SliceWindow(0, height, width, height))
         }
 
@@ -72,7 +72,7 @@ object VerticalStripSplitter {
         val localTopPx = (localBox.ymin / 1000f) * window.sliceHeightPx
         val localBottomPx = (localBox.ymax / 1000f) * window.sliceHeightPx
         val globalTopNorm = (((window.yOffsetPx + localTopPx) / window.imageHeightPx) * 1000f)
-            .roundToInt().coerceIn(0, 1000)
+            .roundToInt().coerceIn(0, 999)
         val globalBottomNorm = (((window.yOffsetPx + localBottomPx) / window.imageHeightPx) * 1000f)
             .roundToInt().coerceIn(globalTopNorm + 1, 1000)
 

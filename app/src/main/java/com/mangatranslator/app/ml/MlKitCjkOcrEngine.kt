@@ -70,92 +70,99 @@ class MlKitCjkOcrEngine {
             return@withContext OcrBatchResult(emptyList(), "NONE", 0L)
         }
 
-        val preparedCrops = orderedRegions.mapIndexed { index, paired ->
-            val crop = extractPaddedCrop(pageBitmap, paired.textBox)
-            Triple(index + 1, paired, crop)
-        }
 
         val probeResult = when (sourceLanguage) {
             SourceLanguage.JAPANESE -> ProbeScriptResult(ScriptKind.JP, -1, null)
             SourceLanguage.KOREAN -> ProbeScriptResult(ScriptKind.KR, -1, null)
             SourceLanguage.CHINESE -> ProbeScriptResult(ScriptKind.ZH, -1, null)
-            SourceLanguage.AUTO -> detectDominantScript(preparedCrops)
+            SourceLanguage.AUTO -> {
+                val probes = orderedRegions.withIndex().sortedByDescending { it.value.textBox.area }.take(2)
+                    .map { (index, paired) -> Triple(index + 1, paired, extractPaddedCrop(pageBitmap, paired.textBox)) }
+                try {
+                    detectDominantScript(probes, orderedRegions.any { it.isVertical })
+                } finally {
+                    probes.forEach { if (it.third !== pageBitmap) it.third.recycle() }
+                }
+            }
         }
         val resolvedScript = probeResult.script
         val recognizer = recognizerForScript(resolvedScript)
 
         val primaryBlocks = coroutineScope {
-            preparedCrops.map { (id, paired, crop) ->
-                async {
-                    val isVert = paired.isVertical
-                    val isFreeText = paired.parentBubble == null && paired.textBox.classId == ReadingOrderSorter.CLASS_TEXT_FREE
+            orderedRegions.withIndex().chunked(3).flatMap { batch ->
+                batch.map { (index, paired) -> async {
+                    val id = index + 1
+                    val crop = extractPaddedCrop(pageBitmap, paired.textBox)
+                    try {
+                        val isVert = paired.isVertical
+                        val isFreeText = paired.parentBubble == null && paired.textBox.classId == ReadingOrderSorter.CLASS_TEXT_FREE
 
-                    var rawText = if (id == probeResult.probeId && probeResult.reusableText != null) {
-                        formatOrderedText(probeResult.reusableText, isVert)
-                    } else {
-                        recognizeSingleCrop(recognizer, crop, isVert)
-                    }
-                    var usedRetryPass = false
-
-                    // Retry weak/empty crops (especially white-on-black titles or outlined free text)
-                    if (needsRetryOcr(rawText, paired.textBox)) {
-                        val (retryText, retried) = retryCropWithContrastAndSibling(
-                            crop = crop,
-                            isVertical = isVert,
-                            primaryScript = resolvedScript,
-                            sourceLanguage = sourceLanguage,
-                            currentText = rawText
-                        )
-                        if (retried) {
-                            rawText = retryText
-                            usedRetryPass = true
+                        var rawText = if (id == probeResult.probeId && probeResult.reusableText != null) {
+                            formatOrderedText(probeResult.reusableText, isVert)
+                        } else {
+                            recognizeSingleCrop(recognizer, crop, isVert)
                         }
-                    } else if (sourceLanguage == SourceLanguage.AUTO && !containsJapaneseKana(rawText) && !containsHangul(rawText)) {
-                        // On mixed JP/ZH pages, cross-check pure-Hanzi dialogue/captions with Chinese OCR if JP read awkwardly
-                        if (resolvedScript == ScriptKind.JP && paired.textBox.area >= 3000) {
-                            val zhCandidate = recognizeSingleCrop(chineseRecognizer, crop, isVert)
-                            if (cjkReadabilityScore(zhCandidate) > cjkReadabilityScore(rawText) + 1) {
-                                rawText = zhCandidate
+                        var usedRetryPass = false
+
+                        // Retry weak/empty crops (especially white-on-black titles or outlined free text)
+                        if (needsRetryOcr(rawText, paired.textBox)) {
+                            val (retryText, retried) = retryCropWithContrastAndSibling(
+                                crop = crop,
+                                isVertical = isVert,
+                                primaryScript = resolvedScript,
+                                sourceLanguage = sourceLanguage,
+                                currentText = rawText
+                            )
+                            if (retried) {
+                                rawText = retryText
+                                usedRetryPass = true
+                            }
+                        } else if (sourceLanguage == SourceLanguage.AUTO && !containsJapaneseKana(rawText) && !containsHangul(rawText)) {
+                            // On mixed JP/ZH pages, cross-check pure-Hanzi dialogue/captions with Chinese OCR if JP read awkwardly
+                            if (resolvedScript == ScriptKind.JP && paired.textBox.area >= 3000) {
+                                val zhCandidate = recognizeSingleCrop(chineseRecognizer, crop, isVert)
+                                if (cjkReadabilityScore(zhCandidate) > cjkReadabilityScore(rawText) + 1) {
+                                    rawText = zhCandidate
+                                }
                             }
                         }
-                    }
 
-                    if (crop !== pageBitmap) {
-                        crop.recycle()
-                    }
 
-                    val b = paired.textBox
-                    val resolvedType = if (isFreeText) {
-                        SfxOnomatopoeiaLexicon.classifyFreeTextType(rawText, b.area)
-                    } else {
-                        paired.textType
-                    }
+                        val b = paired.textBox
+                        val resolvedType = if (isFreeText) {
+                            SfxOnomatopoeiaLexicon.classifyFreeTextType(rawText, b.area)
+                        } else {
+                            paired.textType
+                        }
 
-                    if (sfxMode == SfxTranslationMode.OFF && resolvedType == TextType.SFX) {
-                        return@async null
-                    }
+                        if (sfxMode == SfxTranslationMode.OFF && resolvedType == TextType.SFX) {
+                            return@async null
+                        }
 
-                    val validText = if (resolvedType == TextType.SFX) {
-                        SfxOnomatopoeiaLexicon.isPlausibleSfxText(rawText)
-                    } else {
-                        hasUsefulText(rawText)
-                    }
-                    if (!validText) return@async null
+                        val validText = if (resolvedType == TextType.SFX) {
+                            SfxOnomatopoeiaLexicon.isPlausibleSfxText(rawText)
+                        } else {
+                            hasUsefulText(rawText)
+                        }
+                        if (!validText) return@async null
 
-                    val pb = paired.parentBubble
-                    OcrTextBlock(
-                        id = id,
-                        textBox2d = listOf(b.ymin, b.xmin, b.ymax, b.xmax),
-                        parentBubbleBox2d = pb?.let { listOf(it.ymin, it.xmin, it.ymax, it.xmax) },
-                        originalText = rawText,
-                        textType = resolvedType,
-                        isVertical = isVert,
-                        confidence = b.confidence,
-                        detectedScriptHint = resolvedScript.code,
-                        ocrConfidence = computeOcrConfidence(rawText, b.confidence, usedRetryPass)
-                    )
-                }
-            }.awaitAll().filterNotNull()
+                        val pb = paired.parentBubble
+                        OcrTextBlock(
+                            id = id,
+                            textBox2d = listOf(b.ymin, b.xmin, b.ymax, b.xmax),
+                            parentBubbleBox2d = pb?.let { listOf(it.ymin, it.xmin, it.ymax, it.xmax) },
+                            originalText = rawText,
+                            textType = resolvedType,
+                            isVertical = isVert,
+                            confidence = b.confidence,
+                            detectedScriptHint = resolvedScript.code,
+                            ocrConfidence = computeOcrConfidence(rawText, b.confidence, usedRetryPass)
+                        )
+                    } finally {
+                        if (crop !== pageBitmap) crop.recycle()
+                    }
+                } }.awaitAll().filterNotNull()
+            }
         }
 
         // Supplemental offline pass: catch tiny breath/moan bubbles, floating notes, and outlined brush SFX missed by ONNX
@@ -401,7 +408,8 @@ class MlKitCjkOcrEngine {
     )
 
     private suspend fun detectDominantScript(
-        crops: List<Triple<Int, PairedTextRegion, Bitmap>>
+        crops: List<Triple<Int, PairedTextRegion, Bitmap>>,
+        hasVerticalCrops: Boolean = crops.any { it.second.isVertical }
     ): ProbeScriptResult {
         if (crops.isEmpty()) return ProbeScriptResult(ScriptKind.JP, -1, null)
         // Inspect up to top 2 distinct largest crops so one Chinese scan bubble doesn't hide Japanese Kana elsewhere
@@ -447,7 +455,6 @@ class MlKitCjkOcrEngine {
         }.getOrNull()
         val zhText = zhRes?.text.orEmpty()
 
-        val hasVerticalCrops = crops.any { it.second.isVertical }
         return when {
             zhText.length > firstJpText.length && !hasVerticalCrops -> ProbeScriptResult(ScriptKind.ZH, firstProbeId, zhRes)
             firstJpText.isNotBlank() -> ProbeScriptResult(ScriptKind.JP, firstProbeId, firstJpRes)

@@ -35,6 +35,11 @@ import com.mangatranslator.app.ml.OnnxComicDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
@@ -100,137 +105,144 @@ class TranslationRepository(
         onBeforeRemoteCall: suspend () -> Unit = {},
         onStageProgress: (String) -> Unit = {}
     ): NetworkResult<TranslatedPageResult> = withContext(Dispatchers.Default) {
-        val totalStartNs = System.nanoTime()
-        val backendKey = buildBackendSignature(config)
-        val sourceHash = ImageExporter.computeBitmapSha256(originalBitmap)
+        try {
+            config.targetError()?.let { return@withContext NetworkResult.Error(it) }
+            val totalStartNs = System.nanoTime()
+            val backendKey = translationSignature(config, sourceUrl, sessionGroup, pageOrder, previousPageContext, seriesCastContext)
+            val sourceHash = ImageExporter.computeBitmapSha256(originalBitmap)
 
-        // Check persistent Room cache first (skipped in RAM-only Incognito Mode)
-        if (config.enableTranslationCache && !config.incognitoMode) {
-            val cached = historyDao.findCachedByHash(sourceHash, backendKey)
-            if (cached != null) {
-                val renderedFile = File(cached.renderedImagePath)
-                val cachedBmp = if (renderedFile.exists()) BitmapFactory.decodeFile(renderedFile.absolutePath) else null
-                if (cachedBmp != null) {
-                    val regions = decodeRegionsJson(cached.regionsJson)
-                    return@withContext NetworkResult.Success(
-                        TranslatedPageResult(
-                            historyId = cached.id,
-                            translatedBitmap = cachedBmp,
-                            dataUri = if (sourceUrl.startsWith("http")) bitmapToDataUri(cachedBmp) else "",
-                            renderedFilePath = cached.renderedImagePath,
-                            sourceHash = sourceHash,
-                            configSignature = backendKey,
-                            regionCount = regions.size,
-                            readingOrder = cached.readingOrder,
-                            regions = regions,
-                            metrics = PipelineMetrics(
-                                detectMs = cached.detectMs,
-                                ocrMs = cached.ocrMs,
-                                translateMs = cached.translateMs,
-                                inpaintMs = cached.inpaintMs,
-                                renderMs = cached.renderMs,
-                                totalMs = 5L,
-                                backendLabel = "${cached.backendMode} (Cached)",
-                                acceleratorLabel = "Room SQLite Hit",
-                                modelUsed = cached.modelName,
-                                imageWidth = cachedBmp.width,
-                                imageHeight = cachedBmp.height,
-                                regionCount = regions.size
-                            ),
-                            fromCache = true,
-                            extractedLinesForContext = SplitMobilePipeline.formatCarryoverDialogueLines(regions)
+            // Check persistent Room cache first (skipped in RAM-only Incognito Mode)
+            if (config.autoSaveToGallery && config.enableTranslationCache && !config.incognitoMode) {
+                val cached = historyDao.findCachedByHash(sourceHash, backendKey)
+                if (cached != null) {
+                    val renderedFile = File(cached.renderedImagePath)
+                    val cachedBmp = if (renderedFile.exists()) BitmapFactory.decodeFile(renderedFile.absolutePath) else null
+                    if (cachedBmp != null) {
+                        val regions = decodeRegionsJson(cached.regionsJson)
+                        return@withContext NetworkResult.Success(
+                            TranslatedPageResult(
+                                historyId = cached.id,
+                                translatedBitmap = cachedBmp,
+                                dataUri = "",
+                                renderedFilePath = cached.renderedImagePath,
+                                sourceHash = sourceHash,
+                                configSignature = backendKey,
+                                regionCount = regions.size,
+                                readingOrder = cached.readingOrder,
+                                regions = regions,
+                                metrics = PipelineMetrics(
+                                    detectMs = cached.detectMs,
+                                    ocrMs = cached.ocrMs,
+                                    translateMs = cached.translateMs,
+                                    inpaintMs = cached.inpaintMs,
+                                    renderMs = cached.renderMs,
+                                    totalMs = 5L,
+                                    backendLabel = "${cached.modelName} (Cached)",
+                                    acceleratorLabel = "Room SQLite Hit",
+                                    modelUsed = cached.modelName,
+                                    imageWidth = cachedBmp.width,
+                                    imageHeight = cachedBmp.height,
+                                    regionCount = regions.size
+                                ),
+                                fromCache = true,
+                                extractedLinesForContext = SplitMobilePipeline.formatCarryoverDialogueLines(regions)
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }
 
-        if (config.processingMode == ProcessingMode.SELF_HOSTED_GPU) {
-            onBeforeRemoteCall()
-            return@withContext runSelfHostedPipeline(
-                originalBitmap = originalBitmap,
-                config = config,
-                sourceUrl = sourceUrl,
-                sourceHash = sourceHash,
-                backendKey = backendKey,
-                pageTitle = pageTitle,
-                sessionGroup = sessionGroup,
-                pageOrder = pageOrder,
-                totalStartNs = totalStartNs,
-                onStageProgress = onStageProgress
-            )
-        }
-
-        if (config.apiKey.isBlank()) {
-            return@withContext NetworkResult.Error("API Key is missing. Configure an AI provider in Settings.")
-        }
-
-        // Run Split Mobile Pipeline: ONNX INT8 Detector -> ML Kit CJK OCR -> Text-Only AI -> Inpaint -> Typeset
-        val splitResult = splitPipeline.processPage(
-            originalBitmap = originalBitmap,
-            config = config,
-            previousPageContext = previousPageContext,
-            seriesCastContext = seriesCastContext,
-            onBeforeRemoteCall = onBeforeRemoteCall,
-            onStageProgress = onStageProgress
-        )
-
-        when (splitResult) {
-            is NetworkResult.Success -> {
-                val data = splitResult.data
-                return@withContext persistAndReturnResult(
+            if (config.processingMode == ProcessingMode.SELF_HOSTED_GPU) {
+                onBeforeRemoteCall()
+                return@withContext runSelfHostedPipeline(
                     originalBitmap = originalBitmap,
-                    inpaintedBitmap = data.inpaintedBaseBitmap,
-                    finalBitmap = data.finalRenderedBitmap,
-                    regions = data.response.blocks,
-                    readingOrder = data.response.readingOrder.name,
-                    metrics = data.metrics,
+                    config = config,
                     sourceUrl = sourceUrl,
                     sourceHash = sourceHash,
                     backendKey = backendKey,
                     pageTitle = pageTitle,
                     sessionGroup = sessionGroup,
                     pageOrder = pageOrder,
-                    modelName = config.modelName,
-                    isIncognito = config.incognitoMode || !config.autoSaveToGallery,
-                    glossaryUpdates = data.glossaryUpdates
+                    totalStartNs = totalStartNs,
+                    onStageProgress = onStageProgress
                 )
             }
-            is NetworkResult.Error -> {
-                val recoverableEmpty = splitResult.message == "NO_LOCAL_DETECTIONS" ||
-                    splitResult.message == "NO_LOCAL_OCR_TEXT"
 
-                if (recoverableEmpty && config.multimodalFallbackWhenEmpty) {
-                    val modelSpec = ProviderRegistry.resolveModelSpec(config.provider, config.modelName)
-                    if (modelSpec.supportsVision) {
-                        onBeforeRemoteCall()
-                        return@withContext runMultimodalFallback(
-                            originalBitmap = originalBitmap,
-                            config = config,
-                            sourceUrl = sourceUrl,
-                            sourceHash = sourceHash,
-                            backendKey = backendKey,
-                            pageTitle = pageTitle,
-                            sessionGroup = sessionGroup,
-                            pageOrder = pageOrder,
-                            totalStartNs = totalStartNs,
-                            onStageProgress = onStageProgress
-                        )
-                    } else {
-                        return@withContext NetworkResult.Error(
-                            "On-device detector found 0 regions and ${config.provider.displayName} (${config.modelName}) is text-only. Lower detection confidence or switch to Google Gemini for raw image fallback."
-                        )
-                    }
-                }
-
-                val readableErr = when (splitResult.message) {
-                    "NO_LOCAL_DETECTIONS" -> "No speech bubbles or text regions detected (try lowering confidence threshold or enabling Vision Fallback)."
-                    "NO_LOCAL_OCR_TEXT" -> "Detected bubbles but offline OCR found no readable text."
-                    else -> splitResult.message
-                }
-                return@withContext NetworkResult.Error(readableErr, splitResult.cause)
+            if (config.apiKey.isBlank()) {
+                return@withContext NetworkResult.Error("API Key is missing. Configure an AI provider in Settings.")
             }
-            is NetworkResult.Loading -> NetworkResult.Loading
+
+            // Run Split Mobile Pipeline: ONNX INT8 Detector -> ML Kit CJK OCR -> Text-Only AI -> Inpaint -> Typeset
+            val splitResult = splitPipeline.processPage(
+                originalBitmap = originalBitmap,
+                config = config,
+                previousPageContext = previousPageContext,
+                seriesCastContext = seriesCastContext,
+                onBeforeRemoteCall = onBeforeRemoteCall,
+                onStageProgress = onStageProgress
+            )
+
+            when (splitResult) {
+                is NetworkResult.Success -> {
+                    val data = splitResult.data
+                    return@withContext persistAndReturnResult(
+                        originalBitmap = originalBitmap,
+                        inpaintedBitmap = data.inpaintedBaseBitmap,
+                        finalBitmap = data.finalRenderedBitmap,
+                        regions = data.response.blocks,
+                        readingOrder = data.response.readingOrder.name,
+                        metrics = data.metrics,
+                        sourceUrl = sourceUrl,
+                        sourceHash = sourceHash,
+                        backendKey = backendKey,
+                        pageTitle = pageTitle,
+                        sessionGroup = sessionGroup,
+                        pageOrder = pageOrder,
+                        modelName = config.modelName,
+                        isIncognito = config.incognitoMode || !config.autoSaveToGallery,
+                        glossaryUpdates = data.glossaryUpdates
+                    )
+                }
+                is NetworkResult.Error -> {
+                    val recoverableEmpty = splitResult.message == "NO_LOCAL_DETECTIONS" ||
+                        splitResult.message == "NO_LOCAL_OCR_TEXT"
+
+                    if (recoverableEmpty && !config.incognitoMode && config.multimodalFallbackWhenEmpty) {
+                        val modelSpec = ProviderRegistry.resolveModelSpec(config.provider, config.modelName)
+                        if (modelSpec.supportsVision) {
+                            onBeforeRemoteCall()
+                            return@withContext runMultimodalFallback(
+                                originalBitmap = originalBitmap,
+                                config = config,
+                                sourceUrl = sourceUrl,
+                                sourceHash = sourceHash,
+                                backendKey = backendKey,
+                                pageTitle = pageTitle,
+                                sessionGroup = sessionGroup,
+                                pageOrder = pageOrder,
+                                totalStartNs = totalStartNs,
+                                onStageProgress = onStageProgress
+                            )
+                        } else {
+                            return@withContext NetworkResult.Error(
+                                "On-device detector found 0 regions and ${config.provider.displayName} (${config.modelName}) is text-only. Lower detection confidence or switch to Google Gemini for raw image fallback."
+                            )
+                        }
+                    }
+
+                    val readableErr = when (splitResult.message) {
+                        "NO_LOCAL_DETECTIONS" -> "No speech bubbles or text regions detected (try lowering confidence threshold or enabling Vision Fallback)."
+                        "NO_LOCAL_OCR_TEXT" -> "Detected bubbles but offline OCR found no readable text."
+                        else -> splitResult.message
+                    }
+                    return@withContext NetworkResult.Error(readableErr, splitResult.cause)
+                }
+                is NetworkResult.Loading -> NetworkResult.Loading
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            NetworkResult.Error("Translation or local save failed: ${e.localizedMessage}", e)
         }
     }
 
@@ -259,7 +271,7 @@ class TranslationRepository(
                         inpaintedBitmap = originalBitmap,
                         finalBitmap = data.preRenderedBitmap,
                         regions = emptyList(),
-                        readingOrder = ReadingOrder.RTL.name,
+                        readingOrder = data.response.readingOrder.name,
                         metrics = PipelineMetrics(
                             translateMs = data.serverMs,
                             totalMs = totalMs,
@@ -431,39 +443,36 @@ class TranslationRepository(
             )
         }
 
-        val origPath = ImageExporter.saveInternalPng(context, originalBitmap, "orig")
-        val inpaintPath = ImageExporter.saveInternalPng(context, inpaintedBitmap, "inpaint")
-        val renderedPath = ImageExporter.saveInternalPng(context, finalBitmap, "rendered")
-
-        val entity = TranslationHistoryEntity(
-            sourceUrl = sourceUrl,
-            sourceHash = sourceHash,
-            pageTitle = pageTitle,
-            backendMode = backendKey,
-            modelName = modelName,
-            readingOrder = readingOrder,
-            regionCount = regions.size,
-            regionsJson = jsonCodec.encodeToString(regions),
-            originalImagePath = origPath,
-            inpaintedImagePath = inpaintPath,
-            renderedImagePath = renderedPath,
-            detectMs = metrics.detectMs,
-            ocrMs = metrics.ocrMs,
-            translateMs = metrics.translateMs,
-            inpaintMs = metrics.inpaintMs,
-            renderMs = metrics.renderMs,
-            totalMs = metrics.totalMs,
-            sessionGroup = sessionGroup,
-            pageOrder = pageOrder
-        )
-        val insertedId = historyDao.insert(entity)
+        val entity = storePage(originalBitmap, inpaintedBitmap, finalBitmap) { origPath, inpaintPath, renderedPath ->
+            TranslationHistoryEntity(
+                sourceUrl = sourceUrl,
+                sourceHash = sourceHash,
+                pageTitle = pageTitle,
+                backendMode = backendKey,
+                modelName = modelName,
+                readingOrder = readingOrder,
+                regionCount = regions.size,
+                regionsJson = jsonCodec.encodeToString(regions),
+                originalImagePath = origPath,
+                inpaintedImagePath = inpaintPath,
+                renderedImagePath = renderedPath,
+                detectMs = metrics.detectMs,
+                ocrMs = metrics.ocrMs,
+                translateMs = metrics.translateMs,
+                inpaintMs = metrics.inpaintMs,
+                renderMs = metrics.renderMs,
+                totalMs = metrics.totalMs,
+                sessionGroup = sessionGroup,
+                pageOrder = pageOrder
+            )
+        }
 
         return NetworkResult.Success(
             TranslatedPageResult(
-                historyId = insertedId,
+                historyId = entity.id,
                 translatedBitmap = finalBitmap,
-                dataUri = if (sourceUrl.startsWith("http")) bitmapToDataUri(finalBitmap) else "",
-                renderedFilePath = renderedPath,
+                dataUri = "",
+                renderedFilePath = entity.renderedImagePath,
                 sourceHash = sourceHash,
                 configSignature = backendKey,
                 regionCount = regions.size,
@@ -498,7 +507,7 @@ class TranslationRepository(
     }
 
     /**
-     * Re-renders edited regions instantaneously onto the saved clean inpainted base bitmap (<20ms).
+     * Rebuild the base from the original so new, hidden and restored boxes are handled identically.
      * When any region opts into `preserveOriginalArtwork`, cleanly restores original source pixels for that patch
      * so original SFX brush lettering stays intact alongside the nearby English caption.
      */
@@ -509,51 +518,37 @@ class TranslationRepository(
         includeDataUri: Boolean = true
     ): Result<Pair<Bitmap, String>> = withContext(Dispatchers.Default) {
         runCatching {
-            val entity = historyDao.getById(historyId)
-                ?: throw IllegalStateException("History entry #$historyId not found")
-            val inpaintedBmp = BitmapFactory.decodeFile(entity.inpaintedImagePath)
-            val origBmp = BitmapFactory.decodeFile(entity.originalImagePath)
-            val workingBase = (inpaintedBmp ?: origBmp)?.copy(Bitmap.Config.ARGB_8888, true)
-                ?: throw IllegalStateException("Saved base image missing")
-
-            if (origBmp != null && updatedRegions.any { it.preserveOriginalArtwork }) {
-                val canvas = android.graphics.Canvas(workingBase)
-                val w = workingBase.width.toFloat()
-                val h = workingBase.height.toFloat()
-                for (region in updatedRegions) {
-                    if (!region.preserveOriginalArtwork) continue
-                    val b = region.toNormalizedBox()
-                    val r = android.graphics.Rect(
-                        (b.xmin * w).toInt().coerceIn(0, workingBase.width - 1),
-                        (b.ymin * h).toInt().coerceIn(0, workingBase.height - 1),
-                        (b.xmax * w).toInt().coerceIn(1, workingBase.width),
-                        (b.ymax * h).toInt().coerceIn(1, workingBase.height)
-                    )
-                    if (r.width() > 0 && r.height() > 0) {
-                        canvas.drawBitmap(origBmp, r, r, null)
+            val entity = historyDao.getById(historyId) ?: error("This Library page was removed.")
+            require(decodeRegionsJson(entity.regionsJson).isNotEmpty()) { "This image has no editable regions." }
+            val original = BitmapFactory.decodeFile(entity.originalImagePath) ?: error("Original page missing")
+            val (clean, processed) = inpainter.inpaintRegions(original, updatedRegions)
+            val reRendered = try {
+                typesetter.renderTypesetText(clean, processed, config)
+            } finally {
+                if (clean !== original) clean.recycle()
+                original.recycle()
+            }
+            val caller = currentCoroutineContext()
+            libraryMutex.withLock {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    caller.ensureActive()
+                    val path = ImageExporter.saveInternalPng(context, reRendered, "rendered_edit")
+                    try {
+                        caller.ensureActive()
+                        val changed = historyDao.update(entity.copy(
+                            backendMode = "edited:" + entity.backendMode.removePrefix("edited:"),
+                            regionCount = processed.count { !it.isHidden },
+                            regionsJson = jsonCodec.encodeToString(processed),
+                            renderedImagePath = path, timestamp = System.currentTimeMillis()
+                        ))
+                        check(changed == 1) { "This Library page was removed." }
+                    } catch (e: Exception) {
+                        File(path).delete()
+                        throw e
                     }
+                    if (entity.renderedImagePath != path) File(entity.renderedImagePath).delete()
                 }
             }
-
-            val reRendered = typesetter.renderTypesetText(workingBase, updatedRegions, config)
-            workingBase.recycle()
-            inpaintedBmp?.recycle()
-            origBmp?.recycle()
-
-            val newRenderedPath = ImageExporter.saveInternalPng(context, reRendered, "rendered_edit")
-            val oldFile = File(entity.renderedImagePath)
-            if (oldFile.exists() && oldFile.absolutePath != newRenderedPath) {
-                oldFile.delete()
-            }
-
-            historyDao.update(
-                entity.copy(
-                    regionCount = updatedRegions.count { !it.isHidden },
-                    regionsJson = jsonCodec.encodeToString(updatedRegions),
-                    renderedImagePath = newRenderedPath,
-                    timestamp = System.currentTimeMillis()
-                )
-            )
             reRendered to (if (includeDataUri) bitmapToDataUri(reRendered) else "")
         }
     }
@@ -573,16 +568,20 @@ class TranslationRepository(
     }
 
     suspend fun deleteHistoryItem(entity: TranslationHistoryEntity) = withContext(Dispatchers.IO) {
-        listOf(entity.originalImagePath, entity.inpaintedImagePath, entity.renderedImagePath).forEach { path ->
-            runCatching { File(path).takeIf { it.exists() }?.delete() }
+        libraryMutex.withLock {
+            val latest = historyDao.getById(entity.id) ?: return@withLock
+            historyDao.deleteById(latest.id)
+            listOf(latest.originalImagePath, latest.inpaintedImagePath, latest.renderedImagePath)
+                .forEach { File(it).delete() }
         }
-        historyDao.deleteById(entity.id)
     }
 
     suspend fun clearAllHistory() = withContext(Dispatchers.IO) {
-        historyDao.clearAll()
-        val dir = File(context.filesDir, "translations")
-        if (dir.exists()) dir.listFiles()?.forEach { it.delete() }
+        libraryMutex.withLock {
+            historyDao.clearAll()
+            val dir = File(context.filesDir, "translations")
+            if (dir.exists()) dir.listFiles()?.forEach { it.delete() }
+        }
     }
 
     /**
@@ -606,38 +605,33 @@ class TranslationRepository(
         val inpaintedBmp = withContext(Dispatchers.Default) {
             inpainter.inpaintRegions(originalBitmap, regions).first
         }
-        val origPath = ImageExporter.saveInternalPng(context, originalBitmap, "orig")
-        val inpaintPath = try {
-            ImageExporter.saveInternalPng(context, inpaintedBmp, "inpaint")
-        } finally {
-            if (!inpaintedBmp.isRecycled && inpaintedBmp !== originalBitmap) {
-                inpaintedBmp.recycle()
+        try {
+            storePage(originalBitmap, inpaintedBmp, translatedBitmap) { origPath, inpaintPath, renderedPath ->
+                TranslationHistoryEntity(
+                    sourceUrl = sourceUrl,
+                    sourceHash = sourceHash,
+                    pageTitle = pageTitle.ifBlank { "Comic Page" },
+                    backendMode = "manual:${config.targetLanguage}:${config.processingMode.name}",
+                    modelName = modelNameOverride ?: config.modelName,
+                    readingOrder = readingOrder.name,
+                    regionCount = regions.count { !it.isHidden },
+                    regionsJson = jsonCodec.encodeToString(regions),
+                    originalImagePath = origPath,
+                    inpaintedImagePath = inpaintPath,
+                    renderedImagePath = renderedPath,
+                    detectMs = metrics.detectMs,
+                    ocrMs = metrics.ocrMs,
+                    translateMs = metrics.translateMs,
+                    inpaintMs = metrics.inpaintMs,
+                    renderMs = metrics.renderMs,
+                    totalMs = metrics.totalMs,
+                    sessionGroup = sessionGroup,
+                    pageOrder = pageOrder
+                )
             }
+        } finally {
+            if (inpaintedBmp !== originalBitmap) inpaintedBmp.recycle()
         }
-        val renderedPath = ImageExporter.saveInternalPng(context, translatedBitmap, "rendered")
-        val entity = TranslationHistoryEntity(
-            sourceUrl = sourceUrl,
-            sourceHash = sourceHash,
-            pageTitle = pageTitle.ifBlank { "Comic Page" },
-            backendMode = config.processingMode.name,
-            modelName = modelNameOverride ?: buildBackendSignature(config),
-            readingOrder = readingOrder.name,
-            regionCount = regions.count { !it.isHidden },
-            regionsJson = jsonCodec.encodeToString(regions),
-            originalImagePath = origPath,
-            inpaintedImagePath = inpaintPath,
-            renderedImagePath = renderedPath,
-            detectMs = metrics.detectMs,
-            ocrMs = metrics.ocrMs,
-            translateMs = metrics.translateMs,
-            inpaintMs = metrics.inpaintMs,
-            renderMs = metrics.renderMs,
-            totalMs = metrics.totalMs,
-            sessionGroup = sessionGroup,
-            pageOrder = pageOrder
-        )
-        val insertedId = historyDao.insert(entity)
-        entity.copy(id = insertedId)
     }
 
     data class FetchedBitmapSelection(
@@ -651,6 +645,7 @@ class TranslationRepository(
         candidateUrls: List<String>,
         refererUrl: String? = null,
         userAgent: String? = null,
+        privateMode: Boolean = false,
         bypassHttpCache: Boolean = true
     ): FetchedBitmapSelection? = withContext(Dispatchers.IO) {
         val ordered = (listOf(primaryUrl) + candidateUrls).filter { it.isNotBlank() }.distinct()
@@ -658,7 +653,7 @@ class TranslationRepository(
         var bestUrl = primaryUrl
 
         for (candidate in ordered) {
-            val decoded = fetchBitmapFromSource(candidate, refererUrl, userAgent, bypassHttpCache) ?: continue
+            val decoded = fetchBitmapFromSource(candidate, refererUrl, userAgent, privateMode, bypassHttpCache) ?: continue
             val area = decoded.width.toLong() * decoded.height.toLong()
             val prevBest = bestBmp
             if (prevBest == null || area > prevBest.width.toLong() * prevBest.height.toLong()) {
@@ -686,37 +681,37 @@ class TranslationRepository(
         imageSource: String,
         refererUrl: String? = null,
         userAgent: String? = null,
+        privateMode: Boolean = false,
         bypassHttpCache: Boolean = false
     ): Bitmap? = withContext(Dispatchers.IO) {
         try {
             when {
                 imageSource.startsWith("data:image") -> {
+                    if (imageSource.length > 32 * 1024 * 1024) return@withContext null
                     val base64Data = imageSource.substringAfter("base64,")
                     val decoded = Base64.decode(base64Data, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(decoded, 0, decoded.size)
+                    ClipboardImageHelper.decodeBytesCompat(decoded)
                 }
                 imageSource.startsWith("file:///android_asset/") -> {
                     val assetPath = imageSource.removePrefix("file:///android_asset/")
                     context.assets.open(assetPath).use { BitmapFactory.decodeStream(it) }
                 }
                 imageSource.startsWith("content://") || imageSource.startsWith("file://") -> {
-                    context.contentResolver.openInputStream(Uri.parse(imageSource))?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
+                    ClipboardImageHelper.decodeUriSafely(context, Uri.parse(imageSource))
                 }
                 else -> {
                     val reqBuilder = Request.Builder().url(imageSource)
                     if (bypassHttpCache) {
                         reqBuilder.cacheControl(CacheControl.Builder().noCache().build())
                     }
-                    runCatching { CookieManager.getInstance().getCookie(imageSource) }
+                    if (!privateMode) runCatching { CookieManager.getInstance().getCookie(imageSource) }
                         .getOrNull()?.takeIf { it.isNotBlank() }?.let { reqBuilder.addHeader("Cookie", it) }
                     refererUrl?.takeIf { it.startsWith("http") }?.let { reqBuilder.addHeader("Referer", it) }
                     userAgent?.takeIf { it.isNotBlank() }?.let { reqBuilder.addHeader("User-Agent", it) }
 
                     httpClient.executeCancellable(reqBuilder.build()) { response ->
                         if (!response.isSuccessful) return@executeCancellable null
-                        val bytes = response.body?.bytes() ?: return@executeCancellable null
+                        val bytes = response.body?.byteStream()?.use { ClipboardImageHelper.readImageBytes(it) } ?: return@executeCancellable null
                         ClipboardImageHelper.decodeBytesCompat(bytes)
                     }
                 }
@@ -760,25 +755,29 @@ class TranslationRepository(
         ocrEngine.close()
     }
 
-    private fun buildBackendSignature(config: TranslationConfig): String {
-        return listOf(
-            "pipe_v3",
-            config.processingMode.name,
-            config.provider.name,
-            config.sourceLanguage.name,
-            config.targetLanguage,
-            config.hindiStyle,
-            config.sfxTranslationMode.name,
-            config.qualityMode.name,
-            config.selfHostedRenderMode,
-            config.modelName,
-            config.comicFontStyle.name,
-            config.allCapsEnglish.toString(),
-            config.genreTone,
-            config.isMatureUncensored.toString(),
-            config.preserveHonorifics.toString(),
-            config.glossaryEntries.trim().hashCode().toString()
-        ).joinToString(":")
+    private val libraryMutex = Mutex()
+
+    private suspend fun storePage(
+        original: Bitmap, clean: Bitmap, rendered: Bitmap,
+        create: (String, String, String) -> TranslationHistoryEntity
+    ): TranslationHistoryEntity = libraryMutex.withLock {
+        val caller = currentCoroutineContext()
+        withContext(Dispatchers.IO + NonCancellable) {
+            val staged = mutableListOf<String>()
+            try {
+                suspend fun save(bitmap: Bitmap, prefix: String): String {
+                    caller.ensureActive()
+                    return ImageExporter.saveInternalPng(context, bitmap, prefix).also { staged.add(it) }
+                }
+                val entity = create(save(original, "orig"), save(clean, "inpaint"), save(rendered, "rendered"))
+                caller.ensureActive()
+                val id = historyDao.insert(entity)
+                staged.clear()
+                entity.copy(id = id)
+            } finally {
+                staged.forEach { File(it).delete() }
+            }
+        }
     }
 
     private fun bitmapToDataUri(bitmap: Bitmap): String {

@@ -142,7 +142,8 @@ fun RegionEditorScreen(
                             }
                         } else {
                             FilledTonalButton(
-                                onClick = { onRegionsUpdated(editableList) },
+                        enabled = false,
+                        onClick = {},
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 modifier = Modifier.padding(end = 8.dp)
                             ) {

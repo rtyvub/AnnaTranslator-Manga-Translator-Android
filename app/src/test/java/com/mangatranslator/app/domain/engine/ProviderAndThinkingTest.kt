@@ -46,6 +46,26 @@ class ProviderAndThinkingTest {
         )
     )
 
+    @Test fun turkishRoutingAndCompleteness() {
+        val cfg = TranslationConfig(targetLanguage = "Turkish")
+        assertFalse(cfg.multimodalFallbackWhenEmpty)
+        assertTrue(translator.buildTextOnlyPrompt(sampleBlocks, ReadingOrder.RTL, cfg, emptyList()).contains("Türkçe"))
+        assertEquals("TR", translator.buildDeepLRequestJson(sampleBlocks, cfg)["target_lang"]?.jsonPrimitive?.content)
+        assertTrue(cfg.copy(provider = ApiProvider.SARVAM).targetError() != null)
+        assertTrue(cfg.copy(processingMode = com.mangatranslator.app.domain.model.ProcessingMode.SELF_HOSTED_GPU, targetLanguage = "Hindi").targetError() != null)
+        assertFalse(translator.coversRequest(sampleBlocks, emptyMap()))
+        assertFalse(translator.coversRequest(sampleBlocks, mapOf(2 to TextBatchTranslator.TranslatedItem(2, "Merhaba"))))
+        assertTrue(translator.coversRequest(sampleBlocks, mapOf(1 to TextBatchTranslator.TranslatedItem(1, "Merhaba"))))
+    }
+
+    @Test fun flashUsesExplicitThinkingSwitch() {
+        val cfg = TranslationConfig().withSelectedProvider(ApiProvider.DEEPSEEK)
+        assertEquals("deepseek-flash", cfg.modelName)
+        val body = translator.buildOpenAICompatibleRequestJson("hello", cfg)
+        assertEquals("disabled", body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+
     @Test
     fun `gemini 3_x uses thinkingLevel while 2_5 uses thinkingBudget`() {
         val cfg3xThinking = TranslationConfig(
@@ -90,7 +110,7 @@ class ProviderAndThinkingTest {
     fun `non-thinking models never emit fake reasoning parameters`() {
         val chatConfig = TranslationConfig(
             provider = ApiProvider.DEEPSEEK,
-            modelName = "deepseek-chat",
+            modelName = "custom-non-reasoning",
             qualityMode = TranslationQualityMode.THINKING,
             thinkingDepth = ThinkingDepth.HIGH
         )
@@ -106,7 +126,7 @@ class ProviderAndThinkingTest {
     fun `deepseek reasoner sends native reasoning_effort without temperature`() {
         val dsReasonerCfg = TranslationConfig(
             provider = ApiProvider.DEEPSEEK,
-            modelName = "deepseek-reasoner",
+            modelName = "deepseek-v4-pro",
             qualityMode = TranslationQualityMode.THINKING,
             thinkingDepth = ThinkingDepth.HIGH
         )
