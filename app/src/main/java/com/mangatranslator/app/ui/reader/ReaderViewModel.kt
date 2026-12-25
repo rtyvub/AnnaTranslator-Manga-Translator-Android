@@ -963,12 +963,12 @@ class ReaderViewModel(
 
                             // If single-page document translate was run cleanly, display preview in standalone viewer too
                             if (batchSnap.totalCount == 1) {
-                            val origBmp = highResBmp
+                                val origBmp = highResBmp
                                 _uiState.update {
                                     it.copy(
                                         standaloneSourceLabel = "${updatedDoc.title} · ${pageInfo.label}",
-                                    standaloneDocIndex = pageIndex,
-                                    lastTranslatedWebImageId = null,
+                                        standaloneDocIndex = pageIndex,
+                                        lastTranslatedWebImageId = null,
                                         standaloneOriginalBitmap = origBmp,
                                         standaloneTranslatedBitmap = res.data.translatedBitmap,
                                         standaloneShowOriginal = false,
@@ -1456,7 +1456,7 @@ class ReaderViewModel(
                         is NetworkResult.Loading -> {}
                     }
                 } catch (_: CancellationException) {
-                if (activeTranslationJob !== standaloneJob) return@launch
+                    if (activeTranslationJob !== standaloneJob) return@launch
                     _uiState.update {
                         it.copy(
                             isTranslating = false,

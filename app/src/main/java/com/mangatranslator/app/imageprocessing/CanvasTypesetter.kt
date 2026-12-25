@@ -1,11 +1,14 @@
 package com.mangatranslator.app.imageprocessing
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
+import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -160,23 +163,18 @@ class CanvasTypesetter {
 
             // Add 2px horizontal slack so StaticLayout never re-wraps already validated whole-word lines
             val drawWidth = plan.targetWidth + 2
-            val fillLayout = StaticLayout.Builder.obtain(wrappedText, 0, wrappedText.length, textPaint, drawWidth)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
-                .setLineSpacing(0f, plan.lineSpacingMult)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
-                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-                .setIncludePad(false)
-                .build()
-
-            val strokeLayout = StaticLayout.Builder.obtain(wrappedText, 0, wrappedText.length, strokePaint, drawWidth)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
-                .setLineSpacing(0f, plan.lineSpacingMult)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
-                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-                .setIncludePad(false)
-                .build()
+            val fillLayout = buildCenteredStaticLayout(
+                wrappedText = wrappedText,
+                paint = textPaint,
+                drawWidth = drawWidth,
+                lineSpacingMult = plan.lineSpacingMult
+            )
+            val strokeLayout = buildCenteredStaticLayout(
+                wrappedText = wrappedText,
+                paint = strokePaint,
+                drawWidth = drawWidth,
+                lineSpacingMult = plan.lineSpacingMult
+            )
 
             val offsetX = plan.targetLeft - 1f
             // Bias normal dialogue slightly upward inside oval/tail bubbles to clear lower speech tails
@@ -209,5 +207,27 @@ class CanvasTypesetter {
         }
 
         return outputBitmap
+    }
+
+    @SuppressLint("WrongConstant")
+    private fun buildCenteredStaticLayout(
+        wrappedText: String,
+        paint: TextPaint,
+        drawWidth: Int,
+        lineSpacingMult: Float
+    ): StaticLayout {
+        val breakStrategy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            LineBreaker.BREAK_STRATEGY_SIMPLE
+        } else {
+            Layout.BREAK_STRATEGY_SIMPLE
+        }
+        return StaticLayout.Builder.obtain(wrappedText, 0, wrappedText.length, paint, drawWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setLineSpacing(0f, lineSpacingMult)
+            .setBreakStrategy(breakStrategy)
+            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+            .setIncludePad(false)
+            .build()
     }
 }
