@@ -35,7 +35,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = AppConstants.FAST_GEMINI_MODEL,
                 displayName = "Gemini 3.5 Flash-Lite",
-                note = "Fast translation. Quotas depend on your account.",
+                note = "Fast translation (EN/HI/AR/ID/JA/KO/ZH). Quotas depend on your account.",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.GEMINI_THINKING_LEVEL,
                 supportsVision = true,
@@ -45,17 +45,17 @@ object ProviderRegistry {
             ModelSpec(
                 id = AppConstants.FLASH_GEMINI_MODEL,
                 displayName = "Gemini 3.8 Flash",
-                note = "Balanced speed and accuracy",
+                note = "Balanced speed and accuracy (EN/HI/AR/ID/JA/KO/ZH)",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.GEMINI_THINKING_LEVEL,
                 supportsVision = true,
-                inputUsdPerMillion = 0.10,
-                outputUsdPerMillion = 0.40
+                inputUsdPerMillion = 0.75,
+                outputUsdPerMillion = 3.75
             ),
             ModelSpec(
                 id = "gemini-4-hydrogen",
                 displayName = "Gemini 4 Hydrogen",
-                note = "Gemini 4 free-tier friendly (or type gemini-4-neon if billing is enabled)",
+                note = "Gemini 4 free-tier friendly (EN/HI/AR/ID/JA/KO/ZH; or type gemini-4-neon if billing is enabled)",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.GEMINI_THINKING_LEVEL,
                 supportsVision = true,
@@ -67,7 +67,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = AppConstants.DEFAULT_DEEPSEEK_MODEL,
                 displayName = "DeepSeek Flash",
-                note = "Fast dialogue translation with optional thinking",
+                note = "Fast dialogue translation with optional thinking (EN/HI/AR/ID/JA/KO/ZH)",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.DEEPSEEK_REASONING_MODEL,
                 supportsVision = false,
@@ -77,7 +77,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = "deepseek-v4-pro",
                 displayName = "DeepSeek V4 Pro",
-                note = "Complex dialogue with optional thinking",
+                note = "Complex dialogue with optional thinking (EN/HI/AR/ID/JA/KO/ZH)",
                 supportsThinking = true,
                 thinkingProtocol = ThinkingProtocol.DEEPSEEK_REASONING_MODEL,
                 supportsVision = false,
@@ -89,7 +89,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = AppConstants.DEFAULT_DEEPL_MODEL,
                 displayName = "DeepL Next-Gen",
-                note = "Quality-optimized DeepL model (prefer_quality_optimized) · CJK/EN/HI",
+                note = "Quality-optimized DeepL model (prefer_quality_optimized) · EN/HI/AR/ID/JA/KO/ZH",
                 supportsThinking = false,
                 thinkingProtocol = ThinkingProtocol.NONE,
                 supportsVision = false,
@@ -98,7 +98,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = "deepl-classic",
                 displayName = "DeepL Classic",
-                note = "Ultra-low-latency neural MT (latency_optimized)",
+                note = "Ultra-low-latency neural MT (latency_optimized) · EN/HI/AR/ID/JA/KO/ZH",
                 supportsThinking = false,
                 thinkingProtocol = ThinkingProtocol.NONE,
                 supportsVision = false,
@@ -109,7 +109,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = AppConstants.DEFAULT_SARVAM_MODEL,
                 displayName = "Mayura v1",
-                note = "Sarvam /translate API · Conversational/Colloquial & Natural Hindi (English ↔ Indic)",
+                note = "Sarvam /translate API · EN/HI only (natural & colloquial Hindi)",
                 supportsThinking = false,
                 thinkingProtocol = ThinkingProtocol.NONE,
                 supportsVision = false,
@@ -118,7 +118,7 @@ object ProviderRegistry {
             ModelSpec(
                 id = "sarvam-translate:v1",
                 displayName = "Sarvam Translate v1",
-                note = "Sarvam /translate formal mode across 22 Indian languages (English ↔ Indic)",
+                note = "Sarvam /translate formal mode · EN/HI only",
                 supportsThinking = false,
                 thinkingProtocol = ThinkingProtocol.NONE,
                 supportsVision = false,

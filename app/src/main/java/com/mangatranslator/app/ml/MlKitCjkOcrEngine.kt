@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.mangatranslator.app.domain.engine.SfxOnomatopoeiaLexicon
 import com.mangatranslator.app.domain.model.OcrTextBlock
 import com.mangatranslator.app.domain.model.SfxTranslationMode
@@ -30,14 +31,17 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Offline bundled CJK OCR engine powered by Google ML Kit Text Recognition v2
- * (Japanese, Korean, and Chinese bundled models, zero network latency).
+ * Offline bundled CJK and Latin OCR engine powered by Google ML Kit Text Recognition v2
+ * (Japanese, Korean, Chinese, and Latin bundled models, zero network latency).
  */
 class MlKitCjkOcrEngine {
 
     private val ocrSemaphore = Semaphore(3)
     private val cropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
+    private val latinRecognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
     private val japaneseRecognizer: TextRecognizer by lazy {
         TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     }
@@ -72,6 +76,7 @@ class MlKitCjkOcrEngine {
 
 
         val probeResult = when (sourceLanguage) {
+            SourceLanguage.ENGLISH -> ProbeScriptResult(ScriptKind.EN, -1, null)
             SourceLanguage.JAPANESE -> ProbeScriptResult(ScriptKind.JP, -1, null)
             SourceLanguage.KOREAN -> ProbeScriptResult(ScriptKind.KR, -1, null)
             SourceLanguage.CHINESE -> ProbeScriptResult(ScriptKind.ZH, -1, null)
@@ -94,7 +99,7 @@ class MlKitCjkOcrEngine {
                     val id = index + 1
                     val crop = extractPaddedCrop(pageBitmap, paired.textBox)
                     try {
-                        val isVert = paired.isVertical
+                        val isVert = if (resolvedScript == ScriptKind.EN) false else paired.isVertical
                         val isFreeText = paired.parentBubble == null && paired.textBox.classId == ReadingOrderSorter.CLASS_TEXT_FREE
 
                         var rawText = if (id == probeResult.probeId && probeResult.reusableText != null) {
@@ -223,7 +228,7 @@ class MlKitCjkOcrEngine {
             val siblingRec = when (primaryScript) {
                 ScriptKind.JP -> chineseRecognizer
                 ScriptKind.ZH -> japaneseRecognizer
-                ScriptKind.KR -> null
+                ScriptKind.KR, ScriptKind.EN -> null
             }
             if (siblingRec != null) {
                 val sibText = recognizeSingleCrop(siblingRec, crop, isVertical)
@@ -252,6 +257,7 @@ class MlKitCjkOcrEngine {
         sfxMode: SfxTranslationMode,
         startId: Int
     ): List<OcrTextBlock> {
+        if (resolvedScript == ScriptKind.EN) return emptyList()
         val w = pageBitmap.width
         val h = pageBitmap.height
         if (w < 120 || h < 120) return emptyList()
@@ -353,6 +359,7 @@ class MlKitCjkOcrEngine {
         ScriptKind.JP -> japaneseRecognizer
         ScriptKind.KR -> koreanRecognizer
         ScriptKind.ZH -> chineseRecognizer
+        ScriptKind.EN -> latinRecognizer
     }
 
     suspend fun recognizeManualCrop(
@@ -370,16 +377,18 @@ class MlKitCjkOcrEngine {
             xmax = box2d[3]
         )
         val crop = extractPaddedCrop(pageBitmap, box)
-        val isVert = (box.ymax - box.ymin) > (box.xmax - box.xmin) * 1.15f
+        val boxVert = (box.ymax - box.ymin) > (box.xmax - box.xmin) * 1.15f
         val (script, precomputed) = when (sourceLanguage) {
+            SourceLanguage.ENGLISH -> ScriptKind.EN to null
             SourceLanguage.JAPANESE -> ScriptKind.JP to null
             SourceLanguage.KOREAN -> ScriptKind.KR to null
             SourceLanguage.CHINESE -> ScriptKind.ZH to null
             SourceLanguage.AUTO -> {
-                val probe = detectDominantScript(listOf(Triple(1, PairedTextRegion(box, null, TextType.DIALOGUE, isVert), crop)))
+                val probe = detectDominantScript(listOf(Triple(1, PairedTextRegion(box, null, TextType.DIALOGUE, boxVert), crop)))
                 probe.script to probe.reusableText
             }
         }
+        val isVert = if (script == ScriptKind.EN) false else boxVert
         val recognizer = recognizerForScript(script)
         var text = if (precomputed != null) {
             formatOrderedText(precomputed, isVert)
@@ -455,6 +464,22 @@ class MlKitCjkOcrEngine {
         }.getOrNull()
         val zhText = zhRes?.text.orEmpty()
 
+        val hasHanzi = containsHanzi(firstJpText) || containsHanzi(zhText)
+        if (!hasHanzi) {
+            val latinRes = runCatching {
+                ocrSemaphore.withPermit {
+                    latinRecognizer.process(InputImage.fromBitmap(primaryBitmap, 0)).await()
+                }
+            }.getOrNull()
+            val latinText = latinRes?.text.orEmpty()
+            if (containsLatinLetter(latinText)) {
+                return ProbeScriptResult(ScriptKind.EN, firstProbeId, latinRes)
+            }
+            if (containsLatinLetter(firstJpText)) {
+                return ProbeScriptResult(ScriptKind.EN, -1, null)
+            }
+        }
+
         return when {
             zhText.length > firstJpText.length && !hasVerticalCrops -> ProbeScriptResult(ScriptKind.ZH, firstProbeId, zhRes)
             firstJpText.isNotBlank() -> ProbeScriptResult(ScriptKind.JP, firstProbeId, firstJpRes)
@@ -520,13 +545,16 @@ class MlKitCjkOcrEngine {
         val cropW = (right - left).coerceAtLeast(1)
         val cropH = (bottom - top).coerceAtLeast(1)
         val minTargetDim = 112
-        val scale = if (min(cropW, cropH) < minTargetDim) {
-            minTargetDim.toFloat() / min(cropW, cropH).coerceAtLeast(1)
-        } else {
-            1f
+        val maxTargetDim = 1600
+        val minDim = min(cropW, cropH).coerceAtLeast(1)
+        val maxDim = max(cropW, cropH).coerceAtLeast(1)
+        val scale = when {
+            maxDim > maxTargetDim -> maxTargetDim.toFloat() / maxDim
+            minDim < minTargetDim -> minTargetDim.toFloat() / minDim
+            else -> 1f
         }
-        val scaledW = (cropW * scale).roundToInt().coerceAtLeast(cropW)
-        val scaledH = (cropH * scale).roundToInt().coerceAtLeast(cropH)
+        val scaledW = (cropW * scale).roundToInt().coerceIn(1, maxTargetDim)
+        val scaledH = (cropH * scale).roundToInt().coerceIn(1, maxTargetDim)
 
         val borderPad = 14
         val padded = Bitmap.createBitmap(scaledW + borderPad * 2, scaledH + borderPad * 2, Bitmap.Config.ARGB_8888)
@@ -619,7 +647,14 @@ class MlKitCjkOcrEngine {
     private fun containsHangul(text: String): Boolean =
         text.any { ch -> ch in '\uAC00'..'\uD7AF' || ch in '\u3130'..'\u318F' }
 
+    private fun containsHanzi(text: String): Boolean =
+        text.any { ch -> ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF' || ch in '\uF900'..'\uFAFF' }
+
+    private fun containsLatinLetter(text: String): Boolean =
+        text.any { ch -> ch in 'A'..'Z' || ch in 'a'..'z' }
+
     fun close() {
+        runCatching { latinRecognizer.close() }
         runCatching { japaneseRecognizer.close() }
         runCatching { koreanRecognizer.close() }
         runCatching { chineseRecognizer.close() }
@@ -628,7 +663,8 @@ class MlKitCjkOcrEngine {
     private enum class ScriptKind(val code: String) {
         JP("JP"),
         KR("KR"),
-        ZH("ZH")
+        ZH("ZH"),
+        EN("EN")
     }
 
     companion object {

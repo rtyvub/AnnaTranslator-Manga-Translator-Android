@@ -8,8 +8,8 @@
 
 # AnnaTranslator
 
-**Read and translate Japanese manga, Korean webtoons, and Chinese manhua directly on Android.**  
-No ads, no subscriptions, and no developer tracking. Bubble detection and CJK OCR run offline on your phone; just plug in your own free AI API key.
+**Read and translate Japanese manga, Korean webtoons, Chinese manhua, and English comics directly on Android.**  
+No ads, no subscriptions, and no developer tracking. Bubble detection and JP/KR/ZH/EN OCR run offline on your phone; just plug in your own free AI API key.
 
 <p>
   <img src="https://img.shields.io/badge/Android-8.0%2B-00C49A?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
@@ -45,7 +45,7 @@ Never installed an Android app from GitHub before? It only takes **3 quick steps
 
 1. **Download the `.apk` file**  
    Open the **[Latest Release page](https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android/releases/latest)** and tap the **`.apk`** file under Assets.  
-   *(One universal APK for all Android 8.0+ phones. Offline bubble detection and Japanese/Korean/Chinese OCR models are bundled inside, so there are no extra model downloads after installing.)*
+   *(One universal APK for all Android 8.0+ phones. Offline bubble detection and Japanese/Korean/Chinese/English OCR models are bundled inside, so there are no extra model downloads after installing.)*
 2. **Install it on your phone**  
    Tap the downloaded file in Chrome or your Files app. If Android asks *"For your security, your phone isn't allowed to install unknown apps"*, tap **Settings → Allow from this source**, then hit **Install**.
 3. **Add your free Gemini API key**  
@@ -70,12 +70,13 @@ If you use **[Obtainium](https://github.com/ImranR98/Obtainium)** to keep your A
 
 | Feature | How It Helps |
 | :--- | :--- |
-| 🌐 **Built-In Browser + Ad Shield** | Browse webtoon and comic sites inside the app while blocking popups, redirect hijacks, trackers, and promo banners. |
-| ⚡ **Offline Bubble Detection & OCR** | Speech bubbles and Japanese, Korean, or Chinese text are detected locally on your phone, and the default mobile translation flow sends recognized text to your provider. Gemini image fallback requires opt-in. |
+| 🌐 **Built-In Browser + Ad Shield** | Browse webtoon and comic sites with a pinned URL bar above a fixed-size WebView (keeping site headers visible and tappable at high refresh rate) while blocking popups, redirect hijacks, trackers, and promo banners. |
+| ⚡ **Offline Bubble Detection & OCR** | Speech bubbles and Japanese, Korean, Chinese, or English text are detected locally on your phone (ML Kit v2, including Latin OCR `16.0.1`), and the default mobile flow sends recognized text only to your provider. Gemini image fallback is off by default (opt-in only). |
+| 🎛️ **Clean Reader Toolbar & Settings** | Floating `Translate \| Ahead \| ⋯` toolbar (tap `Translate` again to re-translate the current page in the same language) with opt-in 2-page **Translate Ahead**, scroll-aware language-version chip row below it (`Page gallery`, `Save to Library` when auto-save is off and unsaved, `Previous page` / `Next page` for PDF/CBZ, and `Hide toolbar` inside `⋯`; `Edit bubbles`, `Save PNG`, and `Share` live in the Library), a calm drill-down **Settings** screen, a compact top-right **`⋮`** browser menu (`Back`, `Forward`, `Home`, icon-only `Translation settings` shortcut, `Smart comic scrolling`, `Dark mode`, `Desktop site`, `Private mode` with confirmation, and `Bookmarks`), and a single **Translation settings** sheet (`Translate to`, `Translation tone`, `Source language`, `Reading order`, and `Auto-save to Library`). |
 | 🧠 **Chapter & Character Memory** | Tracks recent dialogue lines, character names, and gender cues across chapters so translations stay consistent. |
-| 🇬🇧 **English, Hindi & Turkish** | Read in clean comic lettering (**English**) or natural Devanagari (**Hindi**) or **Türkçe**, with **Manga RTL**, **Webtoon Vertical**, and **Comic LTR** modes. |
+| 🌍 **7 Languages & Bidirectional JP/KR/ZH/EN** | Translate between **Japanese (`日本語`)**, **Korean (`한국어`)**, **Chinese (`中文`)**, and **English**, plus **Hindi**, **Arabic (`العربية`, RTL with `Baloo Bhaijaan 2`)**, and **Indonesian (`Bahasa Indonesia`)**. Separate source and target pickers keep reading order tied to the source comic. *(Legacy Turkish translations stay readable and exportable, though Turkish is no longer selectable.)* |
 | 📁 **Images, Clipboard, PDF & CBZ** | Open gallery images, clipboard screenshots, PDFs, or `.cbz`/`.zip` files, fix any bubble in the offline editor, and export PNGs or PDFs. |
-| 🎭 **Private & Incognito Mode** | API keys stay encrypted locally using Android Keystore. Turn on **Incognito** to keep reading out of your Library and history. |
+| 🎭 **Private & Incognito Mode** | API keys stay encrypted locally using Android Keystore. **Private mode** skips Library/history writes, disables Gemini image fallback, and uses a separate WebView profile where `MULTI_PROFILE` is supported. |
 
 ---
 
@@ -85,11 +86,11 @@ You stay in full control of which API key you use. AnnaTranslator never routes y
 
 | Provider | Best For | Free Tier? |
 | :--- | :--- | :---: |
-| **Google Gemini** *(Default)* | Fast manga and webtoon chapters with natural nuance (`gemini-3.5-flash-lite`, `3.8-flash`, `4-hydrogen`) | Yes |
-| **DeepSeek** | High-quality dialogue (`deepseek-flash` / `deepseek-v4-pro`) | Pay-as-you-go |
-| **DeepL** | Clean translation (`:fx` free keys supported) | Yes |
-| **Sarvam AI** | English to natural Indian language / Hindi workflows | Credit-based |
-| **Self-Hosted PC GPU** | Optional Wi-Fi link to your own PC running `manga-image-translator` with LaMa neural inpainting | Self-hosted |
+| **Google Gemini** *(Default)* | Fast manga, webtoon, manhua, and English comic chapters across all 7 targets (`gemini-3.5-flash-lite`, `3.8-flash`, `4-hydrogen`) | Yes |
+| **DeepSeek** | High-quality dialogue across all 7 targets (`deepseek-flash` / `deepseek-v4-pro`) | Pay-as-you-go |
+| **DeepL** | Clean translation for `EN-US`, `HI`, `AR`, `ID`, `JA`, `KO`, `ZH` from `JA/KO/ZH/EN` (`:fx` free keys supported) | Yes |
+| **Sarvam AI** | `English` and `Hindi` only (English/Indic source text; not JP/KR/ZH source) | Credit-based |
+| **Self-Hosted PC GPU** | Optional link to your own PC running `manga-image-translator` with LaMa neural inpainting (`EN`, `JA`, `KO`, `ZH` output only) | Self-hosted |
 
 ---
 
@@ -103,7 +104,7 @@ You stay in full control of which API key you use. AnnaTranslator never routes y
 [WebView / Gallery / PDF / CBZ / Share Sheet]
    ├─► 1. On-Device Detection  (ONNX Runtime + detector-v4-s_int8.onnx, Apache-2.0)
    ├─► 2. Reading Order Sort   (RTL manga bands / Vertical webtoon / LTR)
-   ├─► 3. Offline CJK OCR      (Google ML Kit Text Recognition v2: JP / KR / ZH)
+   ├─► 3. Offline OCR          (Google ML Kit Text Recognition v2: JP / KR / ZH / EN, 16.0.1)
    ├─► 4. Text-Only Translation(Ordered JSON dialogue batch -> your chosen API key)
    └─► 5. Inpaint & Typeset    (Adaptive border flood + Canvas static-layout lettering)
 ```
@@ -114,9 +115,11 @@ git clone https://github.com/rtyvub/AnnaTranslator-Manga-Translator-Android.git
 cd AnnaTranslator-Manga-Translator-Android
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 ```
-* Requires **Android SDK 36** to compile from source; run `./gradlew :app:assembleDebug` if building locally without a release `keystore.properties`.
+* Requires **Android SDK 36** to compile from source; run `./gradlew :app:testDebugUnitTest` to execute unit tests and `./gradlew :app:assembleDebug` if building locally without a release `keystore.properties`.
+* On Linux/macOS, run `./gradlew` (or `bash gradlew` if your archive tool strips the executable bit); on Windows, use `.\gradlew.bat`.
 * To sign release builds, create a local `keystore.properties` file (ignored by Git) with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`.
 * **Official Release Signing SHA-256:** `58614e2e7cbba0c965995f95c65456ae4ffb4a088d25ccb1605a3f23c8170c5c`
+* Bundled Arabic font: **Baloo Bhaijaan 2** (SIL Open Font License 1.1; see [BalooBhaijaan2-OFL.txt](app/src/main/assets/BalooBhaijaan2-OFL.txt)).
 * See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for PC GPU backend setup and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for architecture notes and open-source notices.
 
 </details>

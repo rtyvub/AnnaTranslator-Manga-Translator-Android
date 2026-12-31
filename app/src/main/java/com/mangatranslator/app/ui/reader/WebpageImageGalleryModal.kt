@@ -33,14 +33,15 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.mangatranslator.app.domain.model.ComicImageTarget
 import com.mangatranslator.app.domain.model.DomSyncStatus
+import com.mangatranslator.app.domain.model.TranslationConfig
 import java.io.File
 
 /**
  * Full-screen selectable gallery of comic images detected on the active webpage.
  * Lets users tap individual images or select multiple specific pages before translating,
- * rather than translating the entire webpage automatically.
+ * shows per-language saved badges, and keeps actions aligned with the active target language.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun WebpageImageGalleryModal(
     images: List<ComicImageTarget>,
@@ -49,6 +50,7 @@ fun WebpageImageGalleryModal(
     currentRefererUrl: String?,
     webViewUserAgent: String?,
     privateMode: Boolean,
+    activeTargetLanguage: String = "English",
     onToggleSelect: (String) -> Unit,
     onSelectAllRemaining: () -> Unit,
     onClearSelection: () -> Unit,
@@ -61,6 +63,9 @@ fun WebpageImageGalleryModal(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val targetSupported = !TranslationConfig.isLegacyTargetLanguage(activeTargetLanguage) &&
+        activeTargetLanguage in TranslationConfig.translationTargets
+    val targetShortCode = if (targetSupported) TranslationConfig.targetShortCode(activeTargetLanguage) else ""
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -68,7 +73,11 @@ fun WebpageImageGalleryModal(
     ) {
         Scaffold(
             topBar = {
-                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                Column(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surface)
+                        .statusBarsPadding()
+                ) {
                     TopAppBar(
                         title = {
                             Column {
@@ -79,7 +88,11 @@ fun WebpageImageGalleryModal(
                                 )
                                 Text(
                                     text = if (selectedIds.isEmpty()) {
-                                        "Full-res pages in reading order · tap to select"
+                                        if (targetSupported && targetShortCode != "?") {
+                                            "Full-res pages · target $targetShortCode · tap to select"
+                                        } else {
+                                            "Full-res pages in reading order · tap to select"
+                                        }
                                     } else {
                                         "${selectedIds.size} of ${images.size} selected"
                                     },
@@ -94,7 +107,7 @@ fun WebpageImageGalleryModal(
                             }
                         },
                         actions = {
-                            val untranslatedCount = images.count { !it.isTranslated }
+                            val untranslatedCount = images.count { it.outputForLanguage(activeTargetLanguage) == null }
                             if (selectedIds.isNotEmpty()) {
                                 TextButton(onClick = onClearSelection) {
                                     Text("Clear", fontSize = 12.sp)
@@ -120,6 +133,7 @@ fun WebpageImageGalleryModal(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -172,22 +186,42 @@ fun WebpageImageGalleryModal(
                 itemsIndexed(images, key = { _, img -> img.id }) { index, target ->
                     val isSelected = target.id in selectedIds
                     val isFailed = target.id in failedIds
+                    val currentTargetOutput = target.outputForLanguage(activeTargetLanguage)
+                    val hasCurrentTarget = currentTargetOutput != null
+                    val langBadges = remember(target.translationsByLanguage, target.outputState, target.sourceState.version) {
+                        buildList {
+                            target.translationsByLanguage.keys.forEach { lang ->
+                                if (lang.isNotBlank()) {
+                                    val code = TranslationConfig.targetShortCode(lang)
+                                    add(if (code == "?") "Legacy" else code)
+                                }
+                            }
+                            target.outputState?.targetLanguage?.takeIf { it.isNotBlank() }?.let { lang ->
+                                val code = TranslationConfig.targetShortCode(lang)
+                                add(if (code == "?") "Legacy" else code)
+                            }
+                            if (target.legacyOutput() != null) {
+                                add("Legacy")
+                            }
+                        }.distinct()
+                    }
 
-                    val renderedFilePath = target.outputState?.renderedFilePath.orEmpty()
+                    val renderedFilePath = currentTargetOutput?.renderedFilePath.orEmpty()
+                    val renderedDataUri = currentTargetOutput?.renderedDataUri
                     val imageReq = remember(
                         target.id,
-                        target.isTranslated,
+                        hasCurrentTarget,
                         target.sourceState.version,
                         renderedFilePath,
-                        target.translatedDataUri,
+                        renderedDataUri,
                         target.originalSrc,
                         currentRefererUrl,
-                    privateMode,
+                        privateMode,
                         webViewUserAgent
                     ) {
                         val localFile = renderedFilePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
                         val dataModel: Any = localFile
-                            ?: (if (target.isTranslated) target.translatedDataUri else null)
+                            ?: (if (hasCurrentTarget) renderedDataUri?.takeIf { it.isNotBlank() } else null)
                             ?: target.originalSrc
                         val urlStr = dataModel as? String
                         val cookie = if (!privateMode && urlStr != null && urlStr.startsWith("http")) {
@@ -199,10 +233,10 @@ fun WebpageImageGalleryModal(
                             .data(dataModel)
                             .crossfade(true)
                             .apply {
-                            if (privateMode) {
-                                diskCachePolicy(coil.request.CachePolicy.DISABLED)
-                                memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                            }
+                                if (privateMode) {
+                                    diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                                    memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                                }
                                 if (!cookie.isNullOrBlank()) addHeader("Cookie", cookie)
                                 currentRefererUrl?.takeIf { it.startsWith("http") }?.let { addHeader("Referer", it) }
                                 webViewUserAgent?.takeIf { it.isNotBlank() }?.let { addHeader("User-Agent", it) }
@@ -214,13 +248,13 @@ fun WebpageImageGalleryModal(
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(
-                            width = if (isSelected && !target.isTranslated) 2.dp else 1.dp,
-                            color = if (isSelected && !target.isTranslated) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            width = if (isSelected && !hasCurrentTarget) 2.dp else 1.dp,
+                            color = if (isSelected && !hasCurrentTarget) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (target.isTranslated) {
+                                if (hasCurrentTarget) {
                                     onOpenTranslated(target.id)
                                 } else {
                                     onToggleSelect(target.id)
@@ -259,8 +293,8 @@ fun WebpageImageGalleryModal(
                                     )
                                 }
 
-                                // Selection check top-right (only shown for untranslated candidate pages)
-                                if (!target.isTranslated) {
+                                // Selection check top-right (shown when untranslated in active target language)
+                                if (!hasCurrentTarget) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -289,35 +323,71 @@ fun WebpageImageGalleryModal(
                                     }
                                 }
 
-                                if (target.isTranslated || isFailed || target.sourceState.isLikelyThumbnail) {
-                                    val domFailed = target.isTranslated && target.outputState?.domSyncStatus == DomSyncStatus.FAILED
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = when {
-                                            isFailed || domFailed -> MaterialTheme.colorScheme.errorContainer
-                                            target.isTranslated -> MaterialTheme.colorScheme.primaryContainer
-                                            else -> MaterialTheme.colorScheme.surfaceVariant
-                                        },
+                                val domFailed = hasCurrentTarget && currentTargetOutput?.domSyncStatus == DomSyncStatus.FAILED
+                                if (langBadges.isNotEmpty() || isFailed || domFailed || target.sourceState.isLikelyThumbnail) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .padding(6.dp)
                                     ) {
-                                        Text(
-                                            text = when {
-                                                isFailed -> "Failed"
-                                                domFailed -> "Sync Failed"
-                                                target.isTranslated -> "Translated"
-                                                else -> "Preview"
-                                            },
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = when {
-                                                isFailed || domFailed -> MaterialTheme.colorScheme.onErrorContainer
-                                                target.isTranslated -> MaterialTheme.colorScheme.onPrimaryContainer
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
+                                        if (isFailed || domFailed) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Text(
+                                                    text = if (isFailed) "Failed" else "Sync Failed",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                )
+                                            }
+                                        }
+                                        langBadges.forEach { badge ->
+                                            val isActiveLangBadge = targetSupported && badge == targetShortCode
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = if (isActiveLangBadge) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                                },
+                                                border = BorderStroke(
+                                                    0.75.dp,
+                                                    if (isActiveLangBadge) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = badge,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isActiveLangBadge) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                )
+                                            }
+                                        }
+                                        if (langBadges.isEmpty() && !isFailed && !domFailed && target.sourceState.isLikelyThumbnail) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant
+                                            ) {
+                                                Text(
+                                                    text = "Preview",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -336,7 +406,7 @@ fun WebpageImageGalleryModal(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (!target.isTranslated) {
+                                if (!hasCurrentTarget) {
                                     TextButton(
                                         onClick = { onTranslateSingle(target.id) },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -346,7 +416,7 @@ fun WebpageImageGalleryModal(
                                     }
                                 } else {
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        if (target.outputState?.domSyncStatus == DomSyncStatus.FAILED) {
+                                        if (currentTargetOutput?.domSyncStatus == DomSyncStatus.FAILED) {
                                             TextButton(
                                                 onClick = onRetryDomSync,
                                                 contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
@@ -355,7 +425,7 @@ fun WebpageImageGalleryModal(
                                                 Text("Sync", fontSize = 11.sp)
                                             }
                                         }
-                                        if (canManualSaveToLibrary && target.outputState?.historyId == null) {
+                                        if (canManualSaveToLibrary && currentTargetOutput?.historyId == null) {
                                             TextButton(
                                                 onClick = { onSaveImageToLibrary(target.id) },
                                                 contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),

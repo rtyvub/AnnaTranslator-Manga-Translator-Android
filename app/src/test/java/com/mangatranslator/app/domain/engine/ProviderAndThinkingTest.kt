@@ -6,7 +6,9 @@ import com.mangatranslator.app.core.executeCancellableWithRetry
 import com.mangatranslator.app.domain.model.ApiProvider
 import com.mangatranslator.app.domain.model.DetectedRegion
 import com.mangatranslator.app.domain.model.OcrTextBlock
+import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ReadingOrder
+import com.mangatranslator.app.domain.model.SourceLanguage
 import com.mangatranslator.app.domain.model.TextType
 import com.mangatranslator.app.domain.model.ThinkingDepth
 import com.mangatranslator.app.domain.model.TranslationConfig
@@ -22,8 +24,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -46,16 +50,198 @@ class ProviderAndThinkingTest {
         )
     )
 
-    @Test fun turkishRoutingAndCompleteness() {
+    @Test fun arabicUsesRtlInstructionsAndDeepLArabicCode() {
+        val cfg = TranslationConfig(targetLanguage = "Arabic")
+        assertEquals("العربية", TranslationConfig.targetLabel("Arabic"))
+        assertTrue(translator.buildTextOnlyPrompt(sampleBlocks, ReadingOrder.RTL, cfg, emptyList()).contains("Modern Standard Arabic"))
+        assertEquals("AR", translator.buildDeepLRequestJson(sampleBlocks, cfg)["target_lang"]?.jsonPrimitive?.content)
+        assertTrue(cfg.copy(provider = ApiProvider.SARVAM).targetError() != null)
+        assertTrue(
+            cfg.copy(processingMode = com.mangatranslator.app.domain.model.ProcessingMode.SELF_HOSTED_GPU).targetError() != null
+        )
+    }
+
+    @Test fun openAiTestConnectionOmitsThinkingForNonThinkingCustomModelId() {
+        val engine = OpenAITranslationEngine(provider = ApiProvider.DEEPSEEK)
+        val customPayload = engine.buildTestConnectionRequestJson("custom-non-reasoning")
+        assertNull(customPayload["thinking"])
+
+        val flashPayload = engine.buildTestConnectionRequestJson("deepseek-flash")
+        assertEquals("disabled", flashPayload["thinking"]?.jsonObject?.get("type")?.jsonPrimitive?.content)
+    }
+
+    @Test fun turkishLegacyIsRejectedAndLabeledSafely() {
         val cfg = TranslationConfig(targetLanguage = "Turkish")
         assertFalse(cfg.multimodalFallbackWhenEmpty)
-        assertTrue(translator.buildTextOnlyPrompt(sampleBlocks, ReadingOrder.RTL, cfg, emptyList()).contains("Türkçe"))
-        assertEquals("TR", translator.buildDeepLRequestJson(sampleBlocks, cfg)["target_lang"]?.jsonPrimitive?.content)
-        assertTrue(cfg.copy(provider = ApiProvider.SARVAM).targetError() != null)
-        assertTrue(cfg.copy(processingMode = com.mangatranslator.app.domain.model.ProcessingMode.SELF_HOSTED_GPU, targetLanguage = "Hindi").targetError() != null)
+        assertTrue(TranslationConfig.isLegacyTargetLanguage("Turkish"))
+        assertTrue(TranslationConfig.isLegacyTargetLanguage("turkish"))
+        assertFalse("Turkish" in TranslationConfig.translationTargets)
+        assertEquals(
+            listOf("English", "Hindi", "Arabic", "Indonesian", "Japanese", "Korean", "Chinese"),
+            TranslationConfig.translationTargets
+        )
+        assertEquals("Turkish (Legacy)", TranslationConfig.targetLabel("Turkish"))
+        assertEquals("TR", TranslationConfig.targetShortCode("Turkish"))
+        assertEquals("Legacy (Unknown)", TranslationConfig.targetLabel(""))
+        assertEquals("?", TranslationConfig.targetShortCode(""))
+
+        assertNotNull(cfg.unsupportedReason())
+        assertNotNull(cfg.targetError())
+        assertNotNull(translator.validateTranslationConfig(cfg))
+        assertNotNull(cfg.copy(provider = ApiProvider.DEEPL).unsupportedReason())
+        assertNotNull(cfg.copy(provider = ApiProvider.SARVAM).unsupportedReason())
+        assertNotNull(cfg.copy(processingMode = ProcessingMode.SELF_HOSTED_GPU).unsupportedReason())
+        try {
+            translator.buildDeepLRequestJson(sampleBlocks, cfg)
+            fail("Expected DeepL to reject legacy Turkish target")
+        } catch (_: IllegalArgumentException) {
+            // Expected rejection
+        }
+
         assertFalse(translator.coversRequest(sampleBlocks, emptyMap()))
         assertFalse(translator.coversRequest(sampleBlocks, mapOf(2 to TextBatchTranslator.TranslatedItem(2, "Merhaba"))))
         assertTrue(translator.coversRequest(sampleBlocks, mapOf(1 to TextBatchTranslator.TranslatedItem(1, "Merhaba"))))
+    }
+
+    @Test fun indonesianRoutingAndProviderValidation() {
+        val cfg = TranslationConfig(sourceLanguage = SourceLanguage.JAPANESE, targetLanguage = "Indonesian")
+        assertEquals("Bahasa Indonesia", TranslationConfig.targetLabel("Indonesian"))
+        assertEquals("ID", TranslationConfig.targetShortCode("Indonesian"))
+        assertNull(cfg.unsupportedReason())
+        assertNull(translator.validateTranslationConfig(cfg))
+
+        val prompt = translator.buildTextOnlyPrompt(sampleBlocks, ReadingOrder.RTL, cfg, emptyList())
+        assertTrue(prompt.contains("from Japanese into Indonesian"))
+        assertTrue(prompt.contains("Kamu dari mana?"))
+
+        val deeplJson = translator.buildDeepLRequestJson(sampleBlocks, cfg.copy(provider = ApiProvider.DEEPL))
+        assertEquals("JA", deeplJson["source_lang"]?.jsonPrimitive?.content)
+        assertEquals("ID", deeplJson["target_lang"]?.jsonPrimitive?.content)
+
+        assertNotNull(cfg.copy(provider = ApiProvider.SARVAM).unsupportedReason())
+        assertNotNull(translator.validateTranslationConfig(cfg.copy(provider = ApiProvider.SARVAM)))
+        assertNotNull(cfg.copy(processingMode = ProcessingMode.SELF_HOSTED_GPU).unsupportedReason())
+        assertNotNull(translator.validateTranslationConfig(cfg.copy(processingMode = ProcessingMode.SELF_HOSTED_GPU)))
+    }
+
+    @Test fun allSixDirectedCjkPairsRouteSourceAndTargetIndependently() {
+        data class CjkCase(
+            val source: SourceLanguage,
+            val sourceName: String,
+            val sourceCode: String,
+            val target: String,
+            val targetCode: String,
+            val jsonExample: String,
+            val sampleText: String
+        )
+
+        val cases = listOf(
+            CjkCase(SourceLanguage.JAPANESE, "Japanese", "JA", "Korean", "KO", "어디 있었어?", "どこだ？"),
+            CjkCase(SourceLanguage.JAPANESE, "Japanese", "JA", "Chinese", "ZH", "你去哪儿了？", "どこだ？"),
+            CjkCase(SourceLanguage.KOREAN, "Korean", "KO", "Japanese", "JA", "どこにいたんだ？", "어디야?"),
+            CjkCase(SourceLanguage.KOREAN, "Korean", "KO", "Chinese", "ZH", "你去哪儿了？", "어디야?"),
+            CjkCase(SourceLanguage.CHINESE, "Chinese", "ZH", "Japanese", "JA", "どこにいたんだ？", "你在哪儿？"),
+            CjkCase(SourceLanguage.CHINESE, "Chinese", "ZH", "Korean", "KO", "어디 있었어?", "你在哪儿？")
+        )
+
+        for (case in cases) {
+            val blocks = listOf(sampleBlocks.first().copy(originalText = case.sampleText, detectedScriptHint = case.sourceCode))
+            val cfg = TranslationConfig(sourceLanguage = case.source, targetLanguage = case.target)
+            assertNull("Expected ${case.sourceCode}->${case.targetCode} valid", cfg.unsupportedReason())
+            assertNull(translator.validateTranslationConfig(cfg))
+
+            val prompt = translator.buildTextOnlyPrompt(blocks, ReadingOrder.RTL, cfg, emptyList())
+            assertTrue(
+                "Prompt for ${case.sourceCode}->${case.targetCode} missing direction",
+                prompt.contains("from ${case.sourceName} into ${case.target}")
+            )
+            assertTrue(
+                "Prompt for ${case.sourceCode}->${case.targetCode} missing JSON example",
+                prompt.contains(case.jsonExample)
+            )
+
+            val deeplJson = translator.buildDeepLRequestJson(blocks, cfg.copy(provider = ApiProvider.DEEPL))
+            assertEquals(case.sourceCode, deeplJson["source_lang"]?.jsonPrimitive?.content)
+            assertEquals(case.targetCode, deeplJson["target_lang"]?.jsonPrimitive?.content)
+        }
+    }
+
+    @Test fun selfHostedAndSarvamLanguageMatricesAreStrict() {
+        val selfHostedAccepted = listOf("English", "Japanese", "Korean", "Chinese")
+        val selfHostedRejected = listOf("Hindi", "Arabic", "Indonesian", "Turkish")
+
+        for (target in selfHostedAccepted) {
+            val cfg = TranslationConfig(processingMode = ProcessingMode.SELF_HOSTED_GPU, targetLanguage = target)
+            assertNull("Expected SELF_HOSTED_GPU to accept $target", cfg.unsupportedReason())
+            assertNull(translator.validateTranslationConfig(cfg))
+        }
+        for (target in selfHostedRejected) {
+            val cfg = TranslationConfig(processingMode = ProcessingMode.SELF_HOSTED_GPU, targetLanguage = target)
+            assertNotNull("Expected SELF_HOSTED_GPU to reject $target", cfg.unsupportedReason())
+            assertNotNull(translator.validateTranslationConfig(cfg))
+        }
+
+        val sarvamAcceptedTargets = listOf("English", "Hindi")
+        val sarvamRejectedTargets = listOf("Arabic", "Indonesian", "Japanese", "Korean", "Chinese", "Turkish")
+        val cjkSources = listOf(SourceLanguage.JAPANESE, SourceLanguage.KOREAN, SourceLanguage.CHINESE)
+
+        for (source in listOf(SourceLanguage.AUTO, SourceLanguage.ENGLISH)) {
+            for (target in sarvamAcceptedTargets) {
+                val cfg = TranslationConfig(provider = ApiProvider.SARVAM, sourceLanguage = source, targetLanguage = target)
+                assertNull("Expected SARVAM to accept $source->$target", cfg.unsupportedReason())
+                assertNull(translator.validateTranslationConfig(cfg))
+            }
+        }
+        for (target in sarvamRejectedTargets) {
+            val cfg = TranslationConfig(provider = ApiProvider.SARVAM, sourceLanguage = SourceLanguage.ENGLISH, targetLanguage = target)
+            assertNotNull("Expected SARVAM to reject target $target", cfg.unsupportedReason())
+            assertNotNull(translator.validateTranslationConfig(cfg))
+        }
+        for (source in cjkSources) {
+            for (target in sarvamAcceptedTargets) {
+                val cfg = TranslationConfig(provider = ApiProvider.SARVAM, sourceLanguage = source, targetLanguage = target)
+                assertNotNull("Expected SARVAM to reject CJK source $source->$target", cfg.unsupportedReason())
+                assertNotNull(translator.validateTranslationConfig(cfg))
+            }
+        }
+    }
+
+    @Test fun englishSourceRoutesToAllNonEnglishTargetsWithDeepLEnCode() {
+        val englishBlocks = listOf(
+            sampleBlocks.first().copy(originalText = "Wait up!", isVertical = false, detectedScriptHint = "ENG")
+        )
+        val targets = listOf(
+            Triple("Japanese", "JA", "どこにいたんだ？"),
+            Triple("Chinese", "ZH", "你去哪儿了？"),
+            Triple("Korean", "KO", "어디 있었어?"),
+            Triple("Indonesian", "ID", "Kamu dari mana?"),
+            Triple("Arabic", "AR", "أين كنت؟"),
+            Triple("Hindi", "HI", "हिंदी अनुवाद...")
+        )
+
+        for ((target, deeplCode, jsonExample) in targets) {
+            val cfg = TranslationConfig(sourceLanguage = SourceLanguage.ENGLISH, targetLanguage = target)
+            assertNull("Expected EN->$target valid", cfg.unsupportedReason())
+            val prompt = translator.buildTextOnlyPrompt(englishBlocks, ReadingOrder.LTR, cfg, emptyList())
+            assertTrue("Prompt for EN->$target missing direction", prompt.contains("from English into $target"))
+            assertTrue("Prompt for EN->$target missing JSON example", prompt.contains(jsonExample))
+
+            val deeplJson = translator.buildDeepLRequestJson(englishBlocks, cfg.copy(provider = ApiProvider.DEEPL))
+            assertEquals("EN", deeplJson["source_lang"]?.jsonPrimitive?.content)
+            assertEquals(deeplCode, deeplJson["target_lang"]?.jsonPrimitive?.content)
+        }
+
+        val sarvamJson = translator.buildSarvamRequestJson(
+            inputText = "Wait up!",
+            modelId = "mayura:v1",
+            config = TranslationConfig(
+                provider = ApiProvider.SARVAM,
+                sourceLanguage = SourceLanguage.ENGLISH,
+                targetLanguage = "Hindi"
+            )
+        )
+        assertEquals("en-IN", sarvamJson["source_language_code"]?.jsonPrimitive?.content)
+        assertEquals("hi-IN", sarvamJson["target_language_code"]?.jsonPrimitive?.content)
     }
 
     @Test fun flashUsesExplicitThinkingSwitch() {

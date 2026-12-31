@@ -115,10 +115,11 @@ enum class ProcessingMode(val title: String, val subtitle: String) {
 }
 
 enum class SourceLanguage(val label: String, val isoHint: String) {
-    AUTO("Auto (JP / KR / ZH)", "AUTO"),
+    AUTO("Auto (JP / KR / ZH / EN)", "AUTO"),
     JAPANESE("Japanese (Manga)", "JPN"),
     KOREAN("Korean (Manhwa / Webtoon)", "KOR"),
-    CHINESE("Chinese (Manhua)", "CHS")
+    CHINESE("Chinese (Manhua)", "CHS"),
+    ENGLISH("English (Latin)", "ENG")
 }
 
 data class TranslationConfig(
@@ -162,21 +163,65 @@ data class TranslationConfig(
     val smartScrollMode: SmartScrollMode = SmartScrollMode.AUTO,
     val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val autoSaveToGallery: Boolean = true,
-    val omnibarSearchEngine: OmnibarSearchEngine = OmnibarSearchEngine.GOOGLE
+    val omnibarSearchEngine: OmnibarSearchEngine = OmnibarSearchEngine.GOOGLE,
+    val translateAheadOptInConfirmed: Boolean = false
 ) {
     fun effectiveTone(): TranslationTone = TranslationTone.fromConfig(genreTone, isMatureUncensored)
 
-    fun targetError(): String? = when {
-        targetLanguage !in translationTargets -> "Choose a supported target language."
-        processingMode == ProcessingMode.SELF_HOSTED_GPU && targetLanguage != "English" ->
-            "This PC backend supports English output only. Select Split Mobile for $targetLanguage."
-        provider == ApiProvider.SARVAM && targetLanguage == "Turkish" ->
-            "Select Gemini, DeepSeek or DeepL for Turkish."
+    fun unsupportedReason(): String? = when {
+        isLegacyTargetLanguage(targetLanguage) ->
+            "Turkish is no longer selectable. Choose a supported target language before translating."
+        targetLanguage !in translationTargets ->
+            "Choose a supported target language."
+        processingMode == ProcessingMode.SELF_HOSTED_GPU && targetLanguage !in SELF_HOSTED_TARGETS ->
+            "This PC backend supports English, Japanese, Korean, and Chinese output. Select Split Mobile for $targetLanguage."
+        provider == ApiProvider.SARVAM && targetLanguage !in SARVAM_TARGETS ->
+            "Sarvam AI supports English and Hindi only. Select Gemini, DeepSeek, or DeepL for $targetLanguage."
+        provider == ApiProvider.SARVAM && sourceLanguage in setOf(SourceLanguage.JAPANESE, SourceLanguage.KOREAN, SourceLanguage.CHINESE) ->
+            "Sarvam AI supports English and Indic source text only (not Japanese, Korean, or Chinese). Select Gemini, DeepSeek, or DeepL."
+        provider == ApiProvider.DEEPL && targetLanguage !in DEEPL_TARGETS ->
+            "DeepL does not support $targetLanguage. Select Gemini or DeepSeek instead."
         else -> null
     }
 
+    fun targetError(): String? = unsupportedReason()
+
     companion object {
-        val translationTargets = listOf("English", "Hindi", "Turkish")
+        const val LEGACY_TARGET_TURKISH = "Turkish"
+
+        val translationTargets = listOf("English", "Hindi", "Arabic", "Indonesian", "Japanese", "Korean", "Chinese")
+        val SELF_HOSTED_TARGETS = setOf("English", "Japanese", "Korean", "Chinese")
+        val SARVAM_TARGETS = setOf("English", "Hindi")
+        val DEEPL_TARGETS = setOf("English", "Hindi", "Arabic", "Indonesian", "Japanese", "Korean", "Chinese")
+
+        fun isLegacyTargetLanguage(lang: String): Boolean =
+            lang.equals(LEGACY_TARGET_TURKISH, ignoreCase = true)
+
+        fun targetLabel(language: String): String = when {
+            language.isBlank() -> "Legacy (Unknown)"
+            language == "English" -> "English"
+            language == "Hindi" -> "Hindi"
+            language == "Arabic" -> "العربية"
+            language == "Indonesian" -> "Bahasa Indonesia"
+            language == "Japanese" -> "日本語"
+            language == "Korean" -> "한국어"
+            language == "Chinese" -> "中文"
+            isLegacyTargetLanguage(language) -> "Turkish (Legacy)"
+            else -> language
+        }
+
+        fun targetShortCode(language: String): String = when {
+            language.isBlank() -> "?"
+            language == "English" -> "EN"
+            language == "Hindi" -> "HI"
+            language == "Arabic" -> "AR"
+            language == "Indonesian" -> "ID"
+            language == "Japanese" -> "JA"
+            language == "Korean" -> "KO"
+            language == "Chinese" -> "ZH"
+            isLegacyTargetLanguage(language) -> "TR"
+            else -> "?"
+        }
     }
 
     fun keyFor(targetProvider: ApiProvider): String =
@@ -265,7 +310,7 @@ data class SourceImageState(
 )
 
 /**
- * State 2: Selected translation input — exact image bytes/dimensions sent to detection, OCR, and AI translation.
+ * State 2: Selected translation input - exact image bytes/dimensions sent to detection, OCR, and AI translation.
  */
 data class TranslationInputState(
     val selectedUrl: String,
@@ -277,7 +322,7 @@ data class TranslationInputState(
 )
 
 /**
- * State 3: Translated output — final rendered image tied to its exact input hash, source version, and config.
+ * State 3: Translated output - final rendered image tied to its exact input hash, source version, and config.
  */
 data class TranslatedOutputState(
     val renderedDataUri: String,
@@ -288,14 +333,16 @@ data class TranslatedOutputState(
     val sourceVersion: Int = 1,
     val configSignature: String = "",
     val domSyncStatus: DomSyncStatus = DomSyncStatus.PENDING,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val targetLanguage: String = ""
 )
 
 data class ComicImageTarget(
     val id: String,
     val sourceState: SourceImageState,
     val inputState: TranslationInputState? = null,
-    val outputState: TranslatedOutputState? = null
+    val outputState: TranslatedOutputState? = null,
+    val translationsByLanguage: Map<String, TranslatedOutputState> = emptyMap()
 ) {
     constructor(
         id: String,
@@ -332,4 +379,50 @@ data class ComicImageTarget(
         get() = outputState != null &&
             outputState.sourceVersion == sourceState.version &&
                 (outputState.renderedDataUri.isNotBlank() || outputState.renderedFilePath.isNotBlank())
+
+    fun outputForLanguage(lang: String): TranslatedOutputState? {
+        if (lang.isBlank()) return null
+        val mapped = translationsByLanguage[lang]
+        if (mapped != null &&
+            mapped.targetLanguage == lang &&
+            mapped.sourceVersion == sourceState.version &&
+            (mapped.renderedDataUri.isNotBlank() || mapped.renderedFilePath.isNotBlank())
+        ) {
+            return mapped
+        }
+        val primary = outputState
+        return if (
+            primary != null &&
+            primary.targetLanguage.isNotBlank() &&
+            primary.targetLanguage == lang &&
+            primary.sourceVersion == sourceState.version &&
+            (primary.renderedDataUri.isNotBlank() || primary.renderedFilePath.isNotBlank())
+        ) {
+            primary
+        } else {
+            null
+        }
+    }
+
+    fun legacyOutput(): TranslatedOutputState? {
+        val mappedLegacy = translationsByLanguage[""]
+        if (mappedLegacy != null &&
+            mappedLegacy.targetLanguage.isBlank() &&
+            mappedLegacy.sourceVersion == sourceState.version &&
+            (mappedLegacy.renderedDataUri.isNotBlank() || mappedLegacy.renderedFilePath.isNotBlank())
+        ) {
+            return mappedLegacy
+        }
+        val primary = outputState
+        return if (
+            primary != null &&
+            primary.targetLanguage.isBlank() &&
+            primary.sourceVersion == sourceState.version &&
+            (primary.renderedDataUri.isNotBlank() || primary.renderedFilePath.isNotBlank())
+        ) {
+            primary
+        } else {
+            null
+        }
+    }
 }

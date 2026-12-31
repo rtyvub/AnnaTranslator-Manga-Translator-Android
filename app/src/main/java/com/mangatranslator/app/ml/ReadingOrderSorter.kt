@@ -63,9 +63,11 @@ object ReadingOrderSorter {
             SourceLanguage.KOREAN -> ReadingOrder.VERTICAL_SCROLL
             SourceLanguage.JAPANESE -> ReadingOrder.RTL
             SourceLanguage.CHINESE -> ReadingOrder.LTR
+            SourceLanguage.ENGLISH -> ReadingOrder.LTR
             SourceLanguage.AUTO -> when {
                 scriptHint.contains("KR", ignoreCase = true) -> ReadingOrder.VERTICAL_SCROLL
                 scriptHint.contains("ZH", ignoreCase = true) -> ReadingOrder.LTR
+                scriptHint.contains("EN", ignoreCase = true) -> ReadingOrder.LTR
                 else -> ReadingOrder.RTL
             }
         }

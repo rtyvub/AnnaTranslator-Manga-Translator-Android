@@ -22,5 +22,5 @@ internal fun translationSignature(
             glossaryEntries, hindiStyle, comicFontStyle, allCapsEnglish, source, group, page, cast).forEach(::appendField)
     }
     dialogue.forEach(::appendField)
-    return "v4:${config.targetLanguage}:" + digest.digest().joinToString("") { "%02x".format(it) }
+    return "pipe_v4:${config.sourceLanguage.name}:${config.targetLanguage}:" + digest.digest().joinToString("") { "%02x".format(it) }
 }

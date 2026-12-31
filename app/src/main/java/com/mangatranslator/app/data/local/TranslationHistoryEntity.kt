@@ -9,7 +9,9 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["sourceHash"], unique = false),
         Index(value = ["timestamp"]),
-        Index(value = ["sessionGroup"])
+        Index(value = ["sessionGroup"]),
+        Index(value = ["sourcePageKey", "targetLanguage"], name = "index_translation_history_page_lang"),
+        Index(value = ["sourceHash", "targetLanguage"], name = "index_translation_history_hash_lang")
     ]
 )
 data class TranslationHistoryEntity(
@@ -33,5 +35,7 @@ data class TranslationHistoryEntity(
     val totalMs: Long,
     val timestamp: Long = System.currentTimeMillis(),
     val sessionGroup: String = "",
-    val pageOrder: Int = 0
+    val pageOrder: Int = 0,
+    val targetLanguage: String = "",
+    val sourcePageKey: String = ""
 )

@@ -56,7 +56,7 @@ class TranslationRepository(
     private val textTranslator: TextBatchTranslator = TextBatchTranslator(),
     private val selfHostedEngine: SelfHostedMangaTranslatorEngine = SelfHostedMangaTranslatorEngine(),
     private val inpainter: BubbleInpainter = BubbleInpainter(),
-    private val typesetter: CanvasTypesetter = CanvasTypesetter(),
+    private val typesetter: CanvasTypesetter = CanvasTypesetter(context),
     private val detector: ComicDetector = OnnxComicDetector(context),
     private val ocrEngine: MlKitCjkOcrEngine = MlKitCjkOcrEngine(),
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -93,30 +93,56 @@ class TranslationRepository(
         }.getOrDefault(emptyList())
     }
 
+    suspend fun findVersionsForPage(
+        sourcePageKey: String,
+        sourceHash: String = ""
+    ): List<TranslationHistoryEntity> = withContext(Dispatchers.IO) {
+        val byKey = if (sourcePageKey.isNotBlank()) {
+            historyDao.findVersionsByPageKey(sourcePageKey)
+        } else {
+            emptyList()
+        }
+        val byHash = if (sourceHash.isNotBlank()) {
+            historyDao.findVersionsByHash(sourceHash)
+        } else {
+            emptyList()
+        }
+        (byKey + byHash)
+            .distinctBy { it.id }
+            .sortedWith(
+                compareByDescending<TranslationHistoryEntity> { it.timestamp }
+                    .thenByDescending { it.id }
+            )
+    }
+
     suspend fun translateImage(
         originalBitmap: Bitmap,
         config: TranslationConfig,
         sourceUrl: String = "",
+        sourcePageKey: String = "",
         pageTitle: String = "Comic Page",
         sessionGroup: String = "",
         pageOrder: Int = 0,
         previousPageContext: List<String> = emptyList(),
         seriesCastContext: String = "",
+        forceRefresh: Boolean = false,
         onBeforeRemoteCall: suspend () -> Unit = {},
         onStageProgress: (String) -> Unit = {}
     ): NetworkResult<TranslatedPageResult> = withContext(Dispatchers.Default) {
         try {
-            config.targetError()?.let { return@withContext NetworkResult.Error(it) }
+            config.unsupportedReason()?.let { return@withContext NetworkResult.Error(it) }
             val totalStartNs = System.nanoTime()
             val backendKey = translationSignature(config, sourceUrl, sessionGroup, pageOrder, previousPageContext, seriesCastContext)
             val sourceHash = ImageExporter.computeBitmapSha256(originalBitmap)
 
-            // Check persistent Room cache first (skipped in RAM-only Incognito Mode)
-            if (config.autoSaveToGallery && config.enableTranslationCache && !config.incognitoMode) {
-                val cached = historyDao.findCachedByHash(sourceHash, backendKey)
-                if (cached != null) {
+            // Check persistent Room cache first (skipped in RAM-only Incognito Mode or forced re-translate)
+            if (!forceRefresh && config.autoSaveToGallery && config.enableTranslationCache && !config.incognitoMode && config.targetLanguage.isNotBlank()) {
+                val cached = historyDao.findCachedByHashAndLanguage(sourceHash, backendKey, config.targetLanguage)
+                if (cached != null && cached.targetLanguage.isNotBlank() && cached.targetLanguage == config.targetLanguage) {
                     val renderedFile = File(cached.renderedImagePath)
-                    val cachedBmp = if (renderedFile.exists()) BitmapFactory.decodeFile(renderedFile.absolutePath) else null
+                    val cachedBmp = if (renderedFile.exists()) {
+                        com.mangatranslator.app.data.export.ClipboardImageHelper.decodeFileSafely(renderedFile.absolutePath)
+                    } else null
                     if (cachedBmp != null) {
                         val regions = decodeRegionsJson(cached.regionsJson)
                         return@withContext NetworkResult.Success(
@@ -145,7 +171,9 @@ class TranslationRepository(
                                     regionCount = regions.size
                                 ),
                                 fromCache = true,
-                                extractedLinesForContext = SplitMobilePipeline.formatCarryoverDialogueLines(regions)
+                                extractedLinesForContext = SplitMobilePipeline.formatCarryoverDialogueLines(regions),
+                                targetLanguage = cached.targetLanguage,
+                                sourcePageKey = cached.sourcePageKey.ifBlank { sourcePageKey }
                             )
                         )
                     }
@@ -158,6 +186,7 @@ class TranslationRepository(
                     originalBitmap = originalBitmap,
                     config = config,
                     sourceUrl = sourceUrl,
+                    sourcePageKey = sourcePageKey,
                     sourceHash = sourceHash,
                     backendKey = backendKey,
                     pageTitle = pageTitle,
@@ -193,12 +222,14 @@ class TranslationRepository(
                         readingOrder = data.response.readingOrder.name,
                         metrics = data.metrics,
                         sourceUrl = sourceUrl,
+                        sourcePageKey = sourcePageKey,
                         sourceHash = sourceHash,
                         backendKey = backendKey,
                         pageTitle = pageTitle,
                         sessionGroup = sessionGroup,
                         pageOrder = pageOrder,
                         modelName = config.modelName,
+                        targetLanguage = config.targetLanguage,
                         isIncognito = config.incognitoMode || !config.autoSaveToGallery,
                         glossaryUpdates = data.glossaryUpdates
                     )
@@ -215,6 +246,7 @@ class TranslationRepository(
                                 originalBitmap = originalBitmap,
                                 config = config,
                                 sourceUrl = sourceUrl,
+                                sourcePageKey = sourcePageKey,
                                 sourceHash = sourceHash,
                                 backendKey = backendKey,
                                 pageTitle = pageTitle,
@@ -250,6 +282,7 @@ class TranslationRepository(
         originalBitmap: Bitmap,
         config: TranslationConfig,
         sourceUrl: String,
+        sourcePageKey: String,
         sourceHash: String,
         backendKey: String,
         pageTitle: String,
@@ -283,12 +316,14 @@ class TranslationRepository(
                             regionCount = 0
                         ),
                         sourceUrl = sourceUrl,
+                        sourcePageKey = sourcePageKey,
                         sourceHash = sourceHash,
                         backendKey = backendKey,
                         pageTitle = pageTitle,
                         sessionGroup = sessionGroup,
                         pageOrder = pageOrder,
                         modelName = "${config.selfHostedDetector}/${config.selfHostedTranslator}",
+                        targetLanguage = config.targetLanguage,
                         isIncognito = config.incognitoMode || !config.autoSaveToGallery
                     )
                 } else {
@@ -321,12 +356,14 @@ class TranslationRepository(
                             regionCount = updatedRegions.size
                         ),
                         sourceUrl = sourceUrl,
+                        sourcePageKey = sourcePageKey,
                         sourceHash = sourceHash,
                         backendKey = backendKey,
                         pageTitle = pageTitle,
                         sessionGroup = sessionGroup,
                         pageOrder = pageOrder,
                         modelName = "${config.selfHostedDetector}/${config.selfHostedTranslator}",
+                        targetLanguage = config.targetLanguage,
                         isIncognito = config.incognitoMode || !config.autoSaveToGallery
                     )
                 }
@@ -338,6 +375,7 @@ class TranslationRepository(
         originalBitmap: Bitmap,
         config: TranslationConfig,
         sourceUrl: String,
+        sourcePageKey: String,
         sourceHash: String,
         backendKey: String,
         pageTitle: String,
@@ -392,12 +430,14 @@ class TranslationRepository(
                         regionCount = updatedRegions.size
                     ),
                     sourceUrl = sourceUrl,
+                    sourcePageKey = sourcePageKey,
                     sourceHash = sourceHash,
                     backendKey = backendKey,
                     pageTitle = pageTitle,
                     sessionGroup = sessionGroup,
                     pageOrder = pageOrder,
                     modelName = config.modelName,
+                    targetLanguage = config.targetLanguage,
                     isIncognito = config.incognitoMode || !config.autoSaveToGallery
                 )
             }
@@ -412,12 +452,14 @@ class TranslationRepository(
         readingOrder: String,
         metrics: PipelineMetrics,
         sourceUrl: String,
+        sourcePageKey: String,
         sourceHash: String,
         backendKey: String,
         pageTitle: String,
         sessionGroup: String,
         pageOrder: Int,
         modelName: String,
+        targetLanguage: String,
         isIncognito: Boolean = false,
         glossaryUpdates: List<TextBatchTranslator.SeriesGlossaryEntry> = emptyList()
     ): NetworkResult<TranslatedPageResult> {
@@ -438,7 +480,9 @@ class TranslationRepository(
                     metrics = metrics,
                     fromCache = false,
                     extractedLinesForContext = dialogueLines,
-                    glossaryUpdates = glossaryUpdates
+                    glossaryUpdates = glossaryUpdates,
+                    targetLanguage = targetLanguage,
+                    sourcePageKey = sourcePageKey
                 )
             )
         }
@@ -463,7 +507,9 @@ class TranslationRepository(
                 renderMs = metrics.renderMs,
                 totalMs = metrics.totalMs,
                 sessionGroup = sessionGroup,
-                pageOrder = pageOrder
+                pageOrder = pageOrder,
+                targetLanguage = targetLanguage,
+                sourcePageKey = sourcePageKey
             )
         }
 
@@ -481,7 +527,9 @@ class TranslationRepository(
                 metrics = metrics,
                 fromCache = false,
                 extractedLinesForContext = dialogueLines,
-                glossaryUpdates = glossaryUpdates
+                glossaryUpdates = glossaryUpdates,
+                targetLanguage = targetLanguage,
+                sourcePageKey = sourcePageKey
             )
         )
     }
@@ -498,6 +546,7 @@ class TranslationRepository(
         readingOrder: ReadingOrder,
         config: TranslationConfig
     ): NetworkResult<String> {
+        config.unsupportedReason()?.let { return NetworkResult.Error(it) }
         return textTranslator.reTranslateSingleRegion(
             targetRegion = targetRegion,
             surroundingRegions = surroundingRegions,
@@ -520,7 +569,10 @@ class TranslationRepository(
         runCatching {
             val entity = historyDao.getById(historyId) ?: error("This Library page was removed.")
             require(decodeRegionsJson(entity.regionsJson).isNotEmpty()) { "This image has no editable regions." }
-            val original = BitmapFactory.decodeFile(entity.originalImagePath) ?: error("Original page missing")
+            val original = com.mangatranslator.app.data.export.ClipboardImageHelper.decodeFileSafely(
+                entity.originalImagePath,
+                mutable = true
+            ) ?: error("Original page missing")
             val (clean, processed) = inpainter.inpaintRegions(original, updatedRegions)
             val reRendered = try {
                 typesetter.renderTypesetText(clean, processed, config)
@@ -594,6 +646,7 @@ class TranslationRepository(
         regions: List<DetectedRegion>,
         config: TranslationConfig,
         sourceUrl: String = "",
+        sourcePageKey: String = "",
         pageTitle: String = "Comic Page",
         sessionGroup: String = "",
         pageOrder: Int = 0,
@@ -626,7 +679,9 @@ class TranslationRepository(
                     renderMs = metrics.renderMs,
                     totalMs = metrics.totalMs,
                     sessionGroup = sessionGroup,
-                    pageOrder = pageOrder
+                    pageOrder = pageOrder,
+                    targetLanguage = config.targetLanguage,
+                    sourcePageKey = sourcePageKey
                 )
             }
         } finally {
@@ -694,7 +749,10 @@ class TranslationRepository(
                 }
                 imageSource.startsWith("file:///android_asset/") -> {
                     val assetPath = imageSource.removePrefix("file:///android_asset/")
-                    context.assets.open(assetPath).use { BitmapFactory.decodeStream(it) }
+                    context.assets.open(assetPath).use { stream ->
+                        com.mangatranslator.app.data.export.ClipboardImageHelper.readImageBytes(stream)
+                            ?.let(com.mangatranslator.app.data.export.ClipboardImageHelper::decodeBytesCompat)
+                    }
                 }
                 imageSource.startsWith("content://") || imageSource.startsWith("file://") -> {
                     ClipboardImageHelper.decodeUriSafely(context, Uri.parse(imageSource))
@@ -739,13 +797,14 @@ class TranslationRepository(
         selfHostedEngine.testServerConnection(serverUrl)
 
     suspend fun exportHistoryToGallery(entity: TranslationHistoryEntity): Result<Uri> {
-        val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(entity.renderedImagePath) }
-            ?: return Result.failure(IllegalStateException("Rendered image file not found"))
+        val bmp = withContext(Dispatchers.IO) {
+            com.mangatranslator.app.data.export.ClipboardImageHelper.decodeFileSafely(entity.renderedImagePath)
+        } ?: return Result.failure(IllegalStateException("Rendered image file not found"))
         return ImageExporter.exportToGallery(context, bmp)
     }
 
     suspend fun createShareIntentForHistory(entity: TranslationHistoryEntity) = withContext(Dispatchers.IO) {
-        val bmp = BitmapFactory.decodeFile(entity.renderedImagePath)
+        val bmp = com.mangatranslator.app.data.export.ClipboardImageHelper.decodeFileSafely(entity.renderedImagePath)
             ?: return@withContext Result.failure(IllegalStateException("Rendered image file not found"))
         ImageExporter.createShareIntent(context, bmp, entity.pageTitle)
     }
@@ -801,5 +860,7 @@ data class TranslatedPageResult(
     val metrics: PipelineMetrics,
     val fromCache: Boolean = false,
     val extractedLinesForContext: List<String> = emptyList(),
-    val glossaryUpdates: List<TextBatchTranslator.SeriesGlossaryEntry> = emptyList()
+    val glossaryUpdates: List<TextBatchTranslator.SeriesGlossaryEntry> = emptyList(),
+    val targetLanguage: String = "",
+    val sourcePageKey: String = ""
 )

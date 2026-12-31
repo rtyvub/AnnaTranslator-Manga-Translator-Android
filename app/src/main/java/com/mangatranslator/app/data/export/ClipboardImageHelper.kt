@@ -141,6 +141,20 @@ object ClipboardImageHelper {
         return sample
     }
 
+    internal fun decodeFileSafely(path: String, mutable: Boolean = false): Bitmap? {
+        if (path.isBlank()) return null
+        val file = java.io.File(path)
+        if (!file.exists()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeSafeInSampleSize(bounds.outWidth, bounds.outHeight)
+            inMutable = mutable
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
     internal fun decodeUriSafely(context: Context, uri: Uri): Bitmap? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)

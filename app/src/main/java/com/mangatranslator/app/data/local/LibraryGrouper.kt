@@ -21,6 +21,7 @@ object LibraryGrouper {
     fun groupEntries(items: List<TranslationHistoryEntity>): List<LibrarySeriesGroup> {
         if (items.isEmpty()) return emptyList()
 
+        // Keep all language versions of the same page intact inside pages; never deduplicate by page key or hash.
         val grouped = items.groupBy { resolveGroupKey(it) }
         return grouped.map { (key, entries) ->
             val orderedPages = entries.sortedWith(
@@ -42,6 +43,12 @@ object LibraryGrouper {
             )
         }.sortedByDescending { it.latestTimestamp }
     }
+
+    /**
+     * Returns distinct targetLanguage values present in the group, preserving "" for legacy unknown rows.
+     */
+    fun availableLanguages(group: LibrarySeriesGroup): List<String> =
+        group.pages.map { it.targetLanguage }.distinct()
 
     internal fun resolveGroupKey(entity: TranslationHistoryEntity): String {
         if (entity.sessionGroup.isNotBlank()) return "session:${entity.sessionGroup}"

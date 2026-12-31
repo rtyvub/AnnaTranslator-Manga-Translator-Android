@@ -6,6 +6,7 @@ import com.mangatranslator.app.core.executeCancellableWithRetry
 import com.mangatranslator.app.domain.model.ApiProvider
 import com.mangatranslator.app.domain.model.DetectedRegion
 import com.mangatranslator.app.domain.model.OcrTextBlock
+import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ReadingOrder
 import com.mangatranslator.app.domain.model.SfxTranslationMode
 import com.mangatranslator.app.domain.model.SourceLanguage
@@ -98,7 +99,7 @@ class TextBatchTranslator(
         previousPageContext: List<String> = emptyList(),
         seriesCastContext: String = ""
     ): NetworkResult<BatchTranslationResult> = withContext(Dispatchers.IO) {
-        config.targetError()?.let { return@withContext NetworkResult.Error(it) }
+        validateTranslationConfig(config)?.let { return@withContext NetworkResult.Error(it) }
         if (blocks.isEmpty()) {
             return@withContext NetworkResult.Success(BatchTranslationResult(emptyMap(), 0L, 0.0))
         }
@@ -109,8 +110,16 @@ class TextBatchTranslator(
         val startNs = System.nanoTime()
         val prompt = buildTextOnlyPrompt(blocks, readingOrder, config, previousPageContext, seriesCastContext)
         val tone = config.effectiveTone()
-        val batchCacheKey = listOf(config.provider, config.modelName, tone, config.qualityMode,
-            config.thinkingDepth, config.sourceLanguage, prompt).joinToString("\u0000")
+        val batchCacheKey = listOf(
+            config.provider,
+            config.modelName,
+            tone,
+            config.qualityMode,
+            config.thinkingDepth,
+            config.sourceLanguage.name,
+            config.targetLanguage,
+            prompt
+        ).joinToString("\u0000")
 
         if (config.enableTranslationCache && !config.incognitoMode) {
             synchronized(batchResponseCache) {
@@ -244,12 +253,24 @@ class TextBatchTranslator(
             "SERIES_CAST_AND_GENDER (auto-learned; manual GLOSSARY/STORY overrides any conflict): $seriesCastContext."
         } else ""
 
-        val genderRule = if (config.targetLanguage == "Turkish") {
-            "Use natural Turkish pronouns and suffixes. Keep names consistent across bubbles."
-        } else if (config.targetLanguage == "Hindi") {
-            "GENDER & PRONOUNS (HINDI): Inspect CJK gender cues (JP first-person 俺/僕/わし vs あたし/わたし, feminine particles わ/かしら; KR oppa/unnie vs hyung/noona speaker-listener pairs; ZH 他/她 & titles), SERIES_CAST_AND_GENDER, and Previous scene context before choosing Hindi masculine/feminine verbs, adjectives, or possessives (जैसे 'रहा/रही', 'उसका/उसकी'). NEVER blindly guess or flip gender: if truly ambiguous in text and context, use the character's name or natural gender-neutral Hindi phrasing instead of assuming masculine or feminine."
-        } else {
-            "GENDER & PRONOUNS: Inspect CJK gender cues (JP first-person 俺/僕 vs あたし, feminine particles わ/かしら; KR oppa/unnie vs hyung/noona speaker-listener pairs; ZH 他/她 & titles), SERIES_CAST_AND_GENDER, and Previous scene context before choosing 'he' vs 'she'. NEVER blindly guess or flip gender: when a third-person subject's gender is genuinely ambiguous in text and context, prefer the character's name, 'they', 'that person', or natural neutral phrasing rather than assuming 'he' or 'she'."
+        val sourceName = TranslationTonePrompts.sourceLanguageDisplayName(config.sourceLanguage)
+        val targetName = TranslationTonePrompts.targetLanguageDisplayName(config)
+
+        val genderRule = when {
+            targetName.equals("Arabic", ignoreCase = true) ->
+                "Use natural Arabic agreement and forms of address based on the scene."
+            targetName.equals("Indonesian", ignoreCase = true) ->
+                "Use natural Indonesian pronouns matching tone and closeness (aku/kamu for everyday speech, gue/lo when casual urban or gritty tone fits). Keep names consistent across bubbles."
+            targetName.equals("Japanese", ignoreCase = true) ->
+                "Use natural Japanese first-person/second-person pronouns and register (俺/僕/私/あたし, casual vs polite) guided by speaker identity, gender cues, SERIES_CAST_AND_GENDER, and Previous scene context."
+            targetName.equals("Korean", ignoreCase = true) ->
+                "Use natural Korean pronouns and speech levels (반말 vs 존댓말) guided by speaker relationship, gender cues, SERIES_CAST_AND_GENDER, and Previous scene context."
+            targetName.equals("Chinese", ignoreCase = true) ->
+                "Use natural Simplified Chinese pronouns (你/您/他/她) guided by gender cues, SERIES_CAST_AND_GENDER, and Previous scene context. When third-person gender is ambiguous, prefer the character's name or natural phrasing rather than guessing."
+            targetName.equals("Hindi", ignoreCase = true) ->
+                "GENDER & PRONOUNS (HINDI): Inspect CJK gender cues (JP first-person 俺/僕/わし vs あたし/わたし, feminine particles わ/かしら; KR oppa/unnie vs hyung/noona speaker-listener pairs; ZH 他/她 & titles), SERIES_CAST_AND_GENDER, and Previous scene context before choosing Hindi masculine/feminine verbs, adjectives, or possessives (जैसे 'रहा/रही', 'उसका/उसकी'). NEVER blindly guess or flip gender: if truly ambiguous in text and context, use the character's name or natural gender-neutral Hindi phrasing instead of assuming masculine or feminine."
+            else ->
+                "GENDER & PRONOUNS: Inspect CJK gender cues (JP first-person 俺/僕 vs あたし, feminine particles わ/かしら; KR oppa/unnie vs hyung/noona speaker-listener pairs; ZH 他/她 & titles), SERIES_CAST_AND_GENDER, and Previous scene context before choosing 'he' vs 'she'. NEVER blindly guess or flip gender: when a third-person subject's gender is genuinely ambiguous in text and context, prefer the character's name, 'they', 'that person', or natural neutral phrasing rather than assuming 'he' or 'she'."
         }
 
         val sfxBlocks = blocks.filter { it.textType == TextType.SFX }
@@ -257,8 +278,10 @@ class TextBatchTranslator(
         val sfxRule = when {
             config.sfxTranslationMode == SfxTranslationMode.OFF ->
                 "SFX_RULES: Keep type='sfx' sound effects untouched unless unreadable, or output original SFX concisely."
+            sfxBlocks.isNotEmpty() && config.sourceLanguage == SourceLanguage.ENGLISH ->
+                "SFX_RULES: Translate comic onomatopoeia & sound effects (type='sfx') into vivid natural $targetName sound effects matching surrounding dialogue and action mood (NEVER explanatory text like 'sound of X'). Only output '_UNCERTAIN_' if a type='sfx' token is unreadable garbled symbols. For type='narration' or type='dialogue' items (titles, narrator boxes, credits, notes, whispered breaths/moans), NEVER output '_UNCERTAIN_'."
             sfxBlocks.isNotEmpty() ->
-                "SFX_RULES: Translate Japanese/Korean/Chinese onomatopoeia & mimetics (type='sfx') into vivid comic sound effects matching surrounding dialogue and action mood (e.g. 'THUMP!', 'RUMBLE…', 'CLATTER!', 'SILENCE…', NEVER explanatory text like 'sound of X'). Only output '_UNCERTAIN_' if a type='sfx' token is unreadable garbled symbols. For type='narration' or type='dialogue' items (titles, narrator boxes, credits, notes, whispered breaths/moans), NEVER output '_UNCERTAIN_'."
+                "SFX_RULES: Translate Japanese/Korean/Chinese onomatopoeia & mimetics (type='sfx') into vivid $targetName comic sound effects matching surrounding dialogue and action mood (e.g. equivalent to 'THUMP!', 'RUMBLE...', 'CLATTER!', 'SILENCE...', NEVER explanatory text like 'sound of X'). Only output '_UNCERTAIN_' if a type='sfx' token is unreadable garbled symbols. For type='narration' or type='dialogue' items (titles, narrator boxes, credits, notes, whispered breaths/moans), NEVER output '_UNCERTAIN_'."
             else ->
                 "SFX_RULES: Translate titles, credits, narrator lines, notes, and expressions accurately and concisely."
         }
@@ -267,7 +290,7 @@ class TextBatchTranslator(
         val qualityInstructions = if (config.qualityMode == TranslationQualityMode.FAST) {
             "Fix minor OCR spacing/typo noise from context. $genderRule $sfxLexiconPart"
         } else {
-            "Analyze speaker relationships and flow between consecutive bubbles before phrasing. Keep character voices, terms, Japanese idioms, cultural references, emotional nuance, and humor natural rather than stiff literal output. Fix OCR noise using context. $genderRule $sfxLexiconPart"
+            "Analyze speaker relationships and flow between consecutive bubbles before phrasing. Keep character voices, terms, $sourceName idioms, cultural references, emotional nuance, and humor natural rather than stiff literal output. Fix OCR noise using context. $genderRule $sfxLexiconPart"
         }
 
         val itemsJson = buildJsonArray {
@@ -286,8 +309,8 @@ class TextBatchTranslator(
             }
         }.toString()
 
-        val targetLangHint = if (config.targetLanguage == "Hindi") {
-            when {
+        val targetLangHint = when {
+            targetName.equals("Hindi", ignoreCase = true) -> when {
                 config.hindiStyle == "colloquial" || tone.isUncensored ->
                     "Hindi style (${readingOrder.name}): Conversational Hindi/Hinglish in Devanagari preserving colloquial slang, insults, and intensity."
                 tone == TranslationTone.NATURAL_SCANLATION ->
@@ -295,17 +318,34 @@ class TextBatchTranslator(
                 else ->
                     "Hindi style (${readingOrder.name}): Natural everyday Hindi in Devanagari matching the selected tone."
             }
-        } else {
-            "Reading order: ${readingOrder.name}."
+            targetName.equals("Indonesian", ignoreCase = true) ->
+                "Indonesian style (${readingOrder.name}): Natural spoken comic Bahasa Indonesia (aku/kamu or gue/lo matching tone and grittiness)."
+            targetName.equals("Japanese", ignoreCase = true) ->
+                "Japanese style (${readingOrder.name}): Natural manga Japanese with appropriate pronouns (俺/僕/私) and speech level."
+            targetName.equals("Korean", ignoreCase = true) ->
+                "Korean style (${readingOrder.name}): Natural manhwa Korean using appropriate 반말/존댓말 matching speaker tone."
+            targetName.equals("Chinese", ignoreCase = true) ->
+                "Chinese style (${readingOrder.name}): Natural Simplified Chinese (简体中文) with concise comic phrasing."
+            else ->
+                "Reading order: ${readingOrder.name}."
         }
 
         val glossaryTrackHint = "If new character names, nicknames, locations, or recurring terms appear, list them in \"g\":[{\"s\":\"source\",\"t\":\"translation\",\"note\":\"Male|Female\"}]. Set \"note\" to \"Male\" or \"Female\" ONLY when explicitly confirmed by clear CJK cues or dialogue; OMIT \"note\" if uncertain."
-        val outputJsonHint = if (config.targetLanguage == "Turkish") {
-            """Return only JSON {"t":[{"id":1,"en":"Neredeydin?"}]} with Turkish text in "en" for every input id. $glossaryTrackHint"""
-        } else if (config.targetLanguage == "Hindi") {
-            """Return ONLY valid JSON: {"t":[{"id":1,"en":"हिंदी अनुवाद..."}],"g":[{"s":"...","t":"..."}]} matching every input id. The "en" field must contain the Hindi (Devanagari) translation. $glossaryTrackHint"""
-        } else {
-            """Return ONLY valid JSON: {"t":[{"id":1,"en":"..."}],"g":[{"s":"...","t":"..."}]} matching every input id. $glossaryTrackHint"""
+        val outputJsonHint = when {
+            targetName.equals("Arabic", ignoreCase = true) ->
+                """Return JSON {"t":[{"id":1,"en":"أين كنت؟"}]} with Arabic in "en" for every input ID. $glossaryTrackHint"""
+            targetName.equals("Indonesian", ignoreCase = true) ->
+                """Return ONLY valid JSON: {"t":[{"id":1,"en":"Kamu dari mana?"}],"g":[{"s":"...","t":"..."}]} with natural Bahasa Indonesia in "en" for every input id. $glossaryTrackHint"""
+            targetName.equals("Japanese", ignoreCase = true) ->
+                """Return ONLY valid JSON: {"t":[{"id":1,"en":"どこにいたんだ？"}],"g":[{"s":"...","t":"..."}]} with natural manga Japanese in "en" for every input id. $glossaryTrackHint"""
+            targetName.equals("Korean", ignoreCase = true) ->
+                """Return ONLY valid JSON: {"t":[{"id":1,"en":"어디 있었어?"}],"g":[{"s":"...","t":"..."}]} with natural manhwa Korean in "en" for every input id. $glossaryTrackHint"""
+            targetName.equals("Chinese", ignoreCase = true) ->
+                """Return ONLY valid JSON: {"t":[{"id":1,"en":"你去哪儿了？"}],"g":[{"s":"...","t":"..."}]} with Simplified Chinese (简体中文) in "en" for every input id. $glossaryTrackHint"""
+            targetName.equals("Hindi", ignoreCase = true) ->
+                """Return ONLY valid JSON: {"t":[{"id":1,"en":"हिंदी अनुवाद..."}],"g":[{"s":"...","t":"..."}]} matching every input id. The "en" field must contain the Hindi (Devanagari) translation. $glossaryTrackHint"""
+            else ->
+                """Return ONLY valid JSON: {"t":[{"id":1,"en":"..."}],"g":[{"s":"...","t":"..."}]} matching every input id. $glossaryTrackHint"""
         }
 
         return listOf(
@@ -519,11 +559,30 @@ class TextBatchTranslator(
         }
     }
 
-    private fun deepLTarget(config: TranslationConfig) = when (config.targetLanguage) {
-        "Turkish" -> "TR"
-        "Hindi" -> "HI"
+    internal fun validateTranslationConfig(config: TranslationConfig): String? = when {
+        config.targetLanguage.equals("Turkish", ignoreCase = true) ->
+            LEGACY_TURKISH_ERROR
+        config.targetLanguage !in SUPPORTED_TARGETS ->
+            "Choose a supported target language."
+        config.processingMode == ProcessingMode.SELF_HOSTED_GPU && config.targetLanguage !in SELF_HOSTED_TARGETS ->
+            "This PC backend supports English, Japanese, Korean, and Chinese output. Select Split Mobile for ${config.targetLanguage}."
+        config.provider == ApiProvider.SARVAM && config.targetLanguage !in SARVAM_TARGETS ->
+            "Sarvam AI supports English and Hindi only. Select Gemini, DeepSeek, or DeepL for ${config.targetLanguage}."
+        config.provider == ApiProvider.SARVAM && config.sourceLanguage in CJK_SOURCE_LANGUAGES ->
+            "Sarvam AI supports English and Indic source text only (not Japanese, Korean, or Chinese). Select Gemini, DeepSeek, or DeepL."
+        else -> null
+    }
+
+    private fun deepLTarget(config: TranslationConfig): String = when (config.targetLanguage.trim()) {
         "English" -> "EN-US"
-        else -> error("Unsupported target language")
+        "Hindi" -> "HI"
+        "Arabic" -> "AR"
+        "Indonesian" -> "ID"
+        "Japanese" -> "JA"
+        "Korean" -> "KO"
+        "Chinese" -> "ZH"
+        "Turkish" -> throw IllegalArgumentException(LEGACY_TURKISH_ERROR)
+        else -> throw IllegalArgumentException("Unsupported DeepL target language: ${config.targetLanguage}")
     }
 
     internal fun buildDeepLRequestJson(
@@ -538,6 +597,7 @@ class TextBatchTranslator(
             SourceLanguage.JAPANESE -> "JA"
             SourceLanguage.KOREAN -> "KO"
             SourceLanguage.CHINESE -> "ZH"
+            SourceLanguage.ENGLISH -> "EN"
             SourceLanguage.AUTO -> null
         }
         val modelType = if (config.modelName.equals("deepl-classic", ignoreCase = true)) {
@@ -663,11 +723,12 @@ class TextBatchTranslator(
         config: TranslationConfig
     ): JsonObject {
         val cleanModel = modelId.trim().ifBlank { "mayura:v1" }
+        val sourceCode = if (config.sourceLanguage == SourceLanguage.ENGLISH) "en-IN" else "auto"
         val targetCode = if (config.targetLanguage == "Hindi") "hi-IN" else "en-IN"
         val sarvamMode = TranslationTonePrompts.sarvamMode(cleanModel, config)
         return buildJsonObject {
             put("input", inputText)
-            put("source_language_code", "auto")
+            put("source_language_code", sourceCode)
             put("target_language_code", targetCode)
             put("model", cleanModel)
             put("mode", sarvamMode)
@@ -678,6 +739,19 @@ class TextBatchTranslator(
         blocks: List<OcrTextBlock>,
         config: TranslationConfig
     ): NetworkResult<ParsedBatchPayload> {
+        if (config.targetLanguage.equals("Turkish", ignoreCase = true)) {
+            return NetworkResult.Error(LEGACY_TURKISH_ERROR)
+        }
+        if (config.targetLanguage !in SARVAM_TARGETS) {
+            return NetworkResult.Error(
+                "Sarvam AI supports English and Hindi only. Select Gemini, DeepSeek, or DeepL for ${config.targetLanguage}."
+            )
+        }
+        if (config.sourceLanguage in CJK_SOURCE_LANGUAGES) {
+            return NetworkResult.Error(
+                "Sarvam AI supports English and Indic source text only (not Japanese, Korean, or Chinese). Select Gemini, DeepSeek, or DeepL."
+            )
+        }
         if (blocks.any { it.originalText.length > 980 }) return NetworkResult.Error("A Sarvam bubble exceeds 980 characters. Split it before translating.")
         val hasCjk = blocks.any { block ->
             block.originalText.any { ch ->
@@ -686,7 +760,7 @@ class TextBatchTranslator(
         }
         if (hasCjk) {
             return NetworkResult.Error(
-                "Sarvam AI Mayura API supports English ↔ Indian languages only (not Japanese/Korean/Chinese). Switch to Google Gemini, DeepL API, or DeepSeek for CJK comics."
+                "Sarvam AI supports English and Indic source text only (not Japanese, Korean, or Chinese). Select Gemini, DeepSeek, or DeepL."
             )
         }
 
@@ -860,5 +934,18 @@ class TextBatchTranslator(
             500, 502, 503 -> "$provider temporary server error (HTTP $code)."
             else -> "$provider HTTP $code: ${body.take(200)}"
         }
+    }
+
+    companion object {
+        const val LEGACY_TURKISH_ERROR =
+            "Turkish is no longer selectable. Choose a supported target language before translating."
+        private val SUPPORTED_TARGETS = setOf(
+            "English", "Hindi", "Arabic", "Indonesian", "Japanese", "Korean", "Chinese"
+        )
+        private val SELF_HOSTED_TARGETS = setOf("English", "Japanese", "Korean", "Chinese")
+        private val SARVAM_TARGETS = setOf("English", "Hindi")
+        private val CJK_SOURCE_LANGUAGES = setOf(
+            SourceLanguage.JAPANESE, SourceLanguage.KOREAN, SourceLanguage.CHINESE
+        )
     }
 }

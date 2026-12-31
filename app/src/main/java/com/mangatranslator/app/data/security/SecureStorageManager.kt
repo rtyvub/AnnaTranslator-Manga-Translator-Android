@@ -102,6 +102,7 @@ class SecureStorageManager(context: Context) {
             .putString(KEY_APP_THEME_MODE, config.appThemeMode.name)
             .putBoolean(KEY_AUTO_SAVE_GALLERY, config.autoSaveToGallery)
             .putString(KEY_SEARCH_ENGINE, config.omnibarSearchEngine.name)
+            .putBoolean(KEY_TRANSLATE_AHEAD_OPT_IN_CONFIRMED, config.translateAheadOptInConfirmed)
             .apply()
     }
 
@@ -151,6 +152,7 @@ class SecureStorageManager(context: Context) {
             apiKey = activeApiKey,
             apiKeys = perProviderKeys.toMap(),
             modelName = safeModel,
+            // Preserve legacy saved values (such as "Turkish") verbatim; never silently rewrite them.
             targetLanguage = sharedPreferences.getString(KEY_TARGET_LANG, "English").orEmpty(),
             translateSfx = sfxMode != SfxTranslationMode.OFF,
             sfxTranslationMode = sfxMode,
@@ -187,7 +189,8 @@ class SecureStorageManager(context: Context) {
             smartScrollMode = enumOrDefault(sharedPreferences.getString(KEY_SMART_SCROLL_MODE, null), SmartScrollMode.AUTO),
             appThemeMode = enumOrDefault(sharedPreferences.getString(KEY_APP_THEME_MODE, null), AppThemeMode.SYSTEM),
             autoSaveToGallery = sharedPreferences.getBoolean(KEY_AUTO_SAVE_GALLERY, true),
-            omnibarSearchEngine = enumOrDefault(sharedPreferences.getString(KEY_SEARCH_ENGINE, null), OmnibarSearchEngine.GOOGLE)
+            omnibarSearchEngine = enumOrDefault(sharedPreferences.getString(KEY_SEARCH_ENGINE, null), OmnibarSearchEngine.GOOGLE),
+            translateAheadOptInConfirmed = sharedPreferences.getBoolean(KEY_TRANSLATE_AHEAD_OPT_IN_CONFIRMED, false)
         )
     }
 
@@ -298,6 +301,7 @@ class SecureStorageManager(context: Context) {
         private const val KEY_APP_THEME_MODE = "pref_app_theme_mode"
         private const val KEY_AUTO_SAVE_GALLERY = "pref_auto_save_gallery"
         private const val KEY_SEARCH_ENGINE = "pref_search_engine"
+        private const val KEY_TRANSLATE_AHEAD_OPT_IN_CONFIRMED = "pref_translate_ahead_opt_in_confirmed"
         private const val KEY_BOOKMARKS_JSON = "pref_bookmarks_json"
         private const val KEY_SERIES_GLOSSARY_PREFIX = "pref_series_glossary_"
     }

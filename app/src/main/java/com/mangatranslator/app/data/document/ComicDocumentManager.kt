@@ -29,6 +29,13 @@ enum class DocumentKind {
 }
 
 @Serializable
+data class DocumentPageLanguageOutput(
+    val targetLanguage: String,
+    val historyId: Long? = null,
+    val renderedImagePath: String? = null
+)
+
+@Serializable
 data class ComicDocumentPageInfo(
     val pageIndex: Int,
     val label: String,
@@ -38,8 +45,15 @@ data class ComicDocumentPageInfo(
     val isTranslated: Boolean = false,
     val historyId: Long? = null,
     val renderedImagePath: String? = null,
-    val errorReason: String? = null
-)
+    val errorReason: String? = null,
+    val translationsByLanguage: Map<String, DocumentPageLanguageOutput> = emptyMap(),
+    val legacyHistoryId: Long? = null
+) {
+    fun outputForLanguage(lang: String): DocumentPageLanguageOutput? {
+        if (lang.isBlank()) return null
+        return translationsByLanguage[lang]?.takeIf { it.targetLanguage == lang }
+    }
+}
 
 @Serializable
 data class ComicDocumentSession(

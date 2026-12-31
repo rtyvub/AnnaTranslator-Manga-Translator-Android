@@ -13,11 +13,14 @@ class LibraryGrouperTest {
         title: String,
         sessionGroup: String = "",
         pageOrder: Int = 0,
-        ts: Long = id * 1000L
+        ts: Long = id * 1000L,
+        sourceHash: String = "hash_$id",
+        targetLanguage: String = "",
+        sourcePageKey: String = ""
     ) = TranslationHistoryEntity(
         id = id,
         sourceUrl = url,
-        sourceHash = "hash_$id",
+        sourceHash = sourceHash,
         pageTitle = title,
         backendMode = "MOBILE_HYBRID",
         modelName = "gemini-3.8-flash",
@@ -35,7 +38,9 @@ class LibraryGrouperTest {
         totalMs = 400,
         timestamp = ts,
         sessionGroup = sessionGroup,
-        pageOrder = pageOrder
+        pageOrder = pageOrder,
+        targetLanguage = targetLanguage,
+        sourcePageKey = sourcePageKey
     )
 
     @Test
@@ -94,5 +99,65 @@ class LibraryGrouperTest {
         assertTrue(continueList.any { it.title == "Solo Leveling Vol 1.cbz" })
         assertTrue(continueList.any { it.title == "Chainsaw Man Ch 180" })
         assertFalse(continueList.any { it.webUrl?.contains("/gallery/") == true && it.pages.size == 1 })
+    }
+
+    @Test
+    fun `preserves all language versions including turkish arabic indonesian and legacy blank for same page`() {
+        val pageKey = "doc:sess-99:0"
+        val sharedHash = "sha256_same_page"
+        val turkish = fakeEntity(
+            id = 21,
+            url = "doc://sess-99/0",
+            title = "One Piece (Page 1)",
+            sessionGroup = "doc:sess-99:One Piece Vol 1.cbz",
+            pageOrder = 1,
+            ts = 1000L,
+            sourceHash = sharedHash,
+            targetLanguage = "Turkish",
+            sourcePageKey = pageKey
+        )
+        val arabic = fakeEntity(
+            id = 22,
+            url = "doc://sess-99/0",
+            title = "One Piece (Page 1)",
+            sessionGroup = "doc:sess-99:One Piece Vol 1.cbz",
+            pageOrder = 1,
+            ts = 2000L,
+            sourceHash = sharedHash,
+            targetLanguage = "Arabic",
+            sourcePageKey = pageKey
+        )
+        val indonesian = fakeEntity(
+            id = 23,
+            url = "doc://sess-99/0",
+            title = "One Piece (Page 1)",
+            sessionGroup = "doc:sess-99:One Piece Vol 1.cbz",
+            pageOrder = 1,
+            ts = 3000L,
+            sourceHash = sharedHash,
+            targetLanguage = "Indonesian",
+            sourcePageKey = pageKey
+        )
+        val legacyUnknown = fakeEntity(
+            id = 24,
+            url = "doc://sess-99/0",
+            title = "One Piece (Page 1)",
+            sessionGroup = "doc:sess-99:One Piece Vol 1.cbz",
+            pageOrder = 1,
+            ts = 500L,
+            sourceHash = sharedHash,
+            targetLanguage = "",
+            sourcePageKey = pageKey
+        )
+
+        val groups = LibraryGrouper.groupEntries(listOf(turkish, arabic, indonesian, legacyUnknown))
+        assertEquals(1, groups.size)
+        val group = groups.single()
+        assertEquals(4, group.pages.size)
+        assertEquals(setOf(21L, 22L, 23L, 24L), group.pages.map { it.id }.toSet())
+
+        val languages = LibraryGrouper.availableLanguages(group)
+        assertEquals(4, languages.size)
+        assertEquals(setOf("Turkish", "Arabic", "Indonesian", ""), languages.toSet())
     }
 }

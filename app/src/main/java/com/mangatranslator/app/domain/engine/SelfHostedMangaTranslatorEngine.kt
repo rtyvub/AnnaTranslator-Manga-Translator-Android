@@ -96,6 +96,12 @@ class SelfHostedMangaTranslatorEngine(
         bitmap: Bitmap,
         config: TranslationConfig
     ): NetworkResult<ServerTranslationResult> = withContext(Dispatchers.IO) {
+        val targetCode = try {
+            mapTargetLangCode(config.targetLanguage)
+        } catch (e: IllegalArgumentException) {
+            return@withContext NetworkResult.Error(e.message ?: "Unsupported PC target language: ${config.targetLanguage}")
+        }
+
         val baseUrl = normalizeBaseUrl(config.selfHostedServerUrl)
             ?: return@withContext NetworkResult.Error("Invalid Self-Hosted Server URL: ${config.selfHostedServerUrl}")
 
@@ -157,7 +163,7 @@ class SelfHostedMangaTranslatorEngine(
                         jsonStr = jsonStr,
                         imgWidth = bitmap.width,
                         imgHeight = bitmap.height,
-                        preferredTargetKey = mapTargetLangCode(config.targetLanguage),
+                        preferredTargetKey = targetCode,
                         sourceLanguage = config.sourceLanguage
                     )
                     if (parsed.blocks.isEmpty() || parsed.blocks.any { it.englishTranslation.isBlank() }) {
@@ -207,7 +213,7 @@ class SelfHostedMangaTranslatorEngine(
             putJsonObject("render") {
                 put("renderer", "default")
                 put("rtl", rtl)
-                put("uppercase", config.allCapsEnglish)
+                put("uppercase", config.allCapsEnglish && config.targetLanguage in setOf("English", "Indonesian"))
             }
         }
         return obj.toString()
@@ -245,7 +251,8 @@ class SelfHostedMangaTranslatorEngine(
             val translated = textMap?.get(preferredTargetKey)?.jsonPrimitive?.content
                 ?: ""
             val original = textMap?.entries?.firstOrNull {
-                it.key.equals("JPN", true) || it.key.equals("KOR", true) || it.key.equals("CHS", true) || it.key.equals("CHT", true)
+                it.key.equals("JPN", true) || it.key.equals("KOR", true) || it.key.equals("CHS", true) || it.key.equals("CHT", true) ||
+                    (it.key.equals("ENG", true) && !preferredTargetKey.equals("ENG", true))
             }?.value?.jsonPrimitive?.content.orEmpty()
 
             val bgArr = item["text_color"]?.jsonObject?.get("bg")?.jsonArray
@@ -276,18 +283,25 @@ class SelfHostedMangaTranslatorEngine(
         val order = when {
             imgHeight.toFloat() / imgWidth.coerceAtLeast(1) > 1.85f -> ReadingOrder.VERTICAL_SCROLL
             sourceLanguage == SourceLanguage.KOREAN -> ReadingOrder.VERTICAL_SCROLL
+            sourceLanguage == SourceLanguage.CHINESE || sourceLanguage == SourceLanguage.ENGLISH -> ReadingOrder.LTR
             else -> ReadingOrder.RTL
         }
         return PageTranslationResponse(readingOrder = order, blocks = regions)
     }
 
     private fun mapTargetLangCode(lang: String): String {
-        return when (lang.trim().lowercase()) {
+        val trimmed = lang.trim()
+        return when (trimmed.lowercase()) {
             "english", "en", "eng" -> "ENG"
             "japanese", "ja", "jpn" -> "JPN"
             "korean", "ko", "kor" -> "KOR"
             "chinese", "zh", "chs" -> "CHS"
-            else -> error("Unsupported PC target language: $lang")
+            "turkish", "tr", "tur" ->
+                throw IllegalArgumentException("Turkish is no longer selectable. Choose a supported target language before translating.")
+            else ->
+                throw IllegalArgumentException(
+                    "This PC backend supports English, Japanese, Korean, and Chinese output. Select Split Mobile for ${trimmed.ifBlank { "this language" }}."
+                )
         }
     }
 

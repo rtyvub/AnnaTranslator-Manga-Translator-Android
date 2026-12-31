@@ -16,14 +16,88 @@ import com.mangatranslator.app.domain.model.ComicFontStyle
 import com.mangatranslator.app.domain.model.DetectedRegion
 import com.mangatranslator.app.domain.model.TextType
 import com.mangatranslator.app.domain.model.TranslationConfig
+import java.util.Locale
 import kotlin.math.max
 
 /**
- * Renders translated English text onto the clean inpainted canvas using [TypesettingLayoutPlanner]
+ * Renders translated comic text onto the clean inpainted canvas using [TypesettingLayoutPlanner]
  * so words never break awkwardly mid-word, ordinary dialogue maintains cohesive sizing,
  * and expressive manga lettering / SFX retain visual impact.
  */
-class CanvasTypesetter {
+class CanvasTypesetter(private val context: android.content.Context? = null) {
+    private val arabicTypeface: Typeface by lazy {
+        context?.let { ctx ->
+            runCatching { ctx.resources.getFont(com.mangatranslator.app.R.font.baloo_bhaijaan_2) }.getOrNull()
+        } ?: Typeface.DEFAULT_BOLD
+    }
+    private val hasCustomArabicFont: Boolean by lazy {
+        context != null && arabicTypeface !== Typeface.DEFAULT_BOLD
+    }
+    private val cjkBoldTypeface: Typeface by lazy {
+        Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+
+    private fun applyFont(
+        paint: TextPaint,
+        boldItalic: Boolean,
+        usesArabic: Boolean,
+        usesDevanagari: Boolean,
+        usesCjk: Boolean,
+        textLocale: Locale,
+        selectedRegular: Typeface,
+        selectedItalic: Typeface
+    ) {
+        paint.textLocale = textLocale
+        if (usesArabic) {
+            paint.typeface = arabicTypeface
+            if (hasCustomArabicFont) {
+                val axis = if (boldItalic) "'wght' 800" else "'wght' 700"
+                runCatching { paint.fontVariationSettings = axis }
+            } else {
+                runCatching { paint.fontVariationSettings = null }
+            }
+        } else {
+            runCatching { paint.fontVariationSettings = null }
+            paint.typeface = when {
+                usesDevanagari -> if (boldItalic) devanagariItalicTypeface else devanagariRegularTypeface
+                usesCjk -> cjkBoldTypeface
+                boldItalic -> selectedItalic
+                else -> selectedRegular
+            }
+        }
+    }
+
+    private fun containsJapaneseKana(text: String): Boolean =
+        text.any { ch -> ch in '\u3040'..'\u30FF' }
+
+    private fun containsHangul(text: String): Boolean =
+        text.any { ch -> ch in '\uAC00'..'\uD7AF' || ch in '\u3130'..'\u318F' }
+
+    private fun containsHanzi(text: String): Boolean =
+        text.any { ch -> ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF' || ch in '\uF900'..'\uFAFF' }
+
+    private fun resolveTextLocale(text: String, targetLanguage: String): Locale = when {
+        containsJapaneseKana(text) || (targetLanguage.equals("Japanese", ignoreCase = true) && containsHanzi(text)) ->
+            Locale.JAPAN
+        targetLanguage.equals("Chinese", ignoreCase = true) ||
+            (containsHanzi(text) && !targetLanguage.equals("Korean", ignoreCase = true)) ->
+            Locale.SIMPLIFIED_CHINESE
+        containsHangul(text) || targetLanguage.equals("Korean", ignoreCase = true) ->
+            Locale.KOREA
+        targetLanguage.equals("English", ignoreCase = true) || targetLanguage.equals("Indonesian", ignoreCase = true) ->
+            Locale.US
+        else -> Locale.getDefault()
+    }
+
+    private fun resolveLineHeightLocale(targetLanguage: String): Locale = when {
+        targetLanguage.equals("Japanese", ignoreCase = true) -> Locale.JAPAN
+        targetLanguage.equals("Chinese", ignoreCase = true) -> Locale.SIMPLIFIED_CHINESE
+        targetLanguage.equals("Korean", ignoreCase = true) -> Locale.KOREA
+        targetLanguage.equals("English", ignoreCase = true) || targetLanguage.equals("Indonesian", ignoreCase = true) ->
+            Locale.US
+        else -> Locale.getDefault()
+    }
+
 
     private val comicBoldRegularTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
     private val comicBoldItalicTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC) }
@@ -73,34 +147,49 @@ class CanvasTypesetter {
 
         val fontStyle = config?.comicFontStyle ?: ComicFontStyle.COMIC_BOLD
         val (selectedRegularTypeface, selectedItalicTypeface) = resolveTypefacePair(fontStyle)
-        val isHindiTarget = config?.targetLanguage?.equals("Hindi", ignoreCase = true) == true
+        val targetLanguage = config?.targetLanguage ?: "English"
+        val isArabicTarget = targetLanguage.equals("Arabic", ignoreCase = true)
+        val isHindiTarget = targetLanguage.equals("Hindi", ignoreCase = true)
+        val isCjkTarget = targetLanguage.equals("Japanese", ignoreCase = true) ||
+            targetLanguage.equals("Chinese", ignoreCase = true) ||
+            targetLanguage.equals("Korean", ignoreCase = true)
 
         val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = selectedRegularTypeface
             style = Paint.Style.FILL
         }
         val pageMeasurer = object : WordTextMeasurer {
-            private fun pickTypeface(text: String, boldItalic: Boolean): Typeface {
-                val usesDev = isHindiTarget || text.any { it in '\u0900'..'\u097F' }
-                return if (usesDev) {
-                    if (boldItalic) devanagariItalicTypeface else devanagariRegularTypeface
-                } else {
-                    if (boldItalic) selectedItalicTypeface else selectedRegularTypeface
-                }
-            }
-
             override fun measureWidth(text: String, textSizePx: Float, boldItalic: Boolean): Float {
-                measurePaint.typeface = pickTypeface(text, boldItalic)
+                val usesArabic = TypesettingLayoutPlanner.containsArabicScript(text)
+                val usesDev = !usesArabic && (isHindiTarget || text.any { it in '\u0900'..'\u097F' })
+                val usesCjk = !usesArabic && !usesDev && TypesettingLayoutPlanner.containsCjkScript(text)
+                val locale = resolveTextLocale(text, targetLanguage)
+                applyFont(
+                    measurePaint,
+                    boldItalic = boldItalic,
+                    usesArabic = usesArabic,
+                    usesDevanagari = usesDev,
+                    usesCjk = usesCjk,
+                    textLocale = locale,
+                    selectedRegular = selectedRegularTypeface,
+                    selectedItalic = selectedItalicTypeface
+                )
                 measurePaint.textSize = textSizePx
                 return measurePaint.measureText(text)
             }
 
             override fun measureLineHeight(textSizePx: Float, lineSpacingMult: Float, boldItalic: Boolean): Float {
-                measurePaint.typeface = if (isHindiTarget) {
-                    if (boldItalic) devanagariItalicTypeface else devanagariRegularTypeface
-                } else {
-                    if (boldItalic) selectedItalicTypeface else selectedRegularTypeface
-                }
+                val usesCjk = !isArabicTarget && !isHindiTarget && isCjkTarget
+                applyFont(
+                    measurePaint,
+                    boldItalic = boldItalic,
+                    usesArabic = isArabicTarget,
+                    usesDevanagari = !isArabicTarget && isHindiTarget,
+                    usesCjk = usesCjk,
+                    textLocale = resolveLineHeightLocale(targetLanguage),
+                    selectedRegular = selectedRegularTypeface,
+                    selectedItalic = selectedItalicTypeface
+                )
                 measurePaint.textSize = textSizePx
                 val fm = measurePaint.fontMetrics
                 return (fm.descent - fm.ascent) * lineSpacingMult
@@ -112,7 +201,7 @@ class CanvasTypesetter {
             pageHeight = outputBitmap.height,
             regions = regions,
             allCapsEnglish = config?.allCapsEnglish ?: true,
-            targetLanguage = config?.targetLanguage ?: "English"
+            targetLanguage = targetLanguage
         )
         if (plans.isEmpty()) return outputBitmap
 
@@ -144,18 +233,34 @@ class CanvasTypesetter {
             }
             val strokeColor = if (isDarkBackground && !plan.isAdjacentCaption) Color.BLACK else Color.WHITE
 
-            val usesDevanagari = hasDevanagariAny && (isHindiTarget || wrappedText.any { it in '\u0900'..'\u097F' })
-            val tf = if (usesDevanagari) {
-                if (plan.boldItalic) devanagariItalicTypeface else devanagariRegularTypeface
-            } else {
-                if (plan.boldItalic) selectedItalicTypeface else selectedRegularTypeface
-            }
+            val usesArabic = TypesettingLayoutPlanner.containsArabicScript(wrappedText)
+            val usesDevanagari = !usesArabic && hasDevanagariAny && (isHindiTarget || wrappedText.any { it in '\u0900'..'\u097F' })
+            val usesCjk = !usesArabic && !usesDevanagari && TypesettingLayoutPlanner.containsCjkScript(wrappedText)
+            val locale = resolveTextLocale(wrappedText, targetLanguage)
             val effectiveFontSize = plan.fontSizePx.coerceAtLeast(minFontSizePx)
-            textPaint.typeface = tf
+            applyFont(
+                textPaint,
+                boldItalic = plan.boldItalic,
+                usesArabic = usesArabic,
+                usesDevanagari = usesDevanagari,
+                usesCjk = usesCjk,
+                textLocale = locale,
+                selectedRegular = selectedRegularTypeface,
+                selectedItalic = selectedItalicTypeface
+            )
             textPaint.textSize = effectiveFontSize
             textPaint.color = textColor
 
-            strokePaint.typeface = tf
+            applyFont(
+                strokePaint,
+                boldItalic = plan.boldItalic,
+                usesArabic = usesArabic,
+                usesDevanagari = usesDevanagari,
+                usesCjk = usesCjk,
+                textLocale = locale,
+                selectedRegular = selectedRegularTypeface,
+                selectedItalic = selectedItalicTypeface
+            )
             strokePaint.textSize = effectiveFontSize
             strokePaint.color = strokeColor
             val strokeRatio = if (region.textType == TextType.SFX || region.textType == TextType.NARRATION || plan.isExpressive) 0.22f else 0.16f
@@ -167,13 +272,15 @@ class CanvasTypesetter {
                 wrappedText = wrappedText,
                 paint = textPaint,
                 drawWidth = drawWidth,
-                lineSpacingMult = plan.lineSpacingMult
+                lineSpacingMult = plan.lineSpacingMult,
+                isRtl = usesArabic
             )
             val strokeLayout = buildCenteredStaticLayout(
                 wrappedText = wrappedText,
                 paint = strokePaint,
                 drawWidth = drawWidth,
-                lineSpacingMult = plan.lineSpacingMult
+                lineSpacingMult = plan.lineSpacingMult,
+                isRtl = usesArabic
             )
 
             val offsetX = plan.targetLeft - 1f
@@ -214,7 +321,8 @@ class CanvasTypesetter {
         wrappedText: String,
         paint: TextPaint,
         drawWidth: Int,
-        lineSpacingMult: Float
+        lineSpacingMult: Float,
+        isRtl: Boolean
     ): StaticLayout {
         val breakStrategy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             LineBreaker.BREAK_STRATEGY_SIMPLE
@@ -223,7 +331,7 @@ class CanvasTypesetter {
         }
         return StaticLayout.Builder.obtain(wrappedText, 0, wrappedText.length, paint, drawWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setTextDirection(android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setTextDirection(if (isRtl) android.text.TextDirectionHeuristics.RTL else android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR)
             .setLineSpacing(0f, lineSpacingMult)
             .setBreakStrategy(breakStrategy)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)

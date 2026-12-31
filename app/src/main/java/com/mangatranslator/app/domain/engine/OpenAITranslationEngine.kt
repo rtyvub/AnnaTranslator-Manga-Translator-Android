@@ -7,6 +7,7 @@ import com.mangatranslator.app.domain.model.PageTranslationResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -150,19 +151,26 @@ class OpenAITranslationEngine(
         }
     }
 
+    internal fun buildTestConnectionRequestJson(modelName: String): JsonObject {
+        val spec = ProviderRegistry.resolveModelSpec(provider, modelName)
+        return buildJsonObject {
+            put("model", modelName)
+            put("max_tokens", 8)
+            if (spec.thinkingProtocol == ThinkingProtocol.DEEPSEEK_REASONING_MODEL) {
+                putJsonObject("thinking") { put("type", "disabled") }
+            }
+            putJsonArray("messages") {
+                add(buildJsonObject { put("role", "user"); put("content", "Reply OK") })
+            }
+        }
+    }
+
     override suspend fun testConnection(
         apiKey: String,
         modelName: String
     ): NetworkResult<String> = withContext(Dispatchers.IO) {
         try {
-            val payload = buildJsonObject {
-                put("model", modelName)
-                put("max_tokens", 8)
-                putJsonObject("thinking") { put("type", "disabled") }
-                putJsonArray("messages") {
-                    add(buildJsonObject { put("role", "user"); put("content", "Reply OK") })
-                }
-            }
+            val payload = buildTestConnectionRequestJson(modelName)
             val reqBuilder = Request.Builder()
                 .url(ProviderRegistry.chatCompletionsUrl(provider))
                 .addHeader("Authorization", "Bearer $apiKey")

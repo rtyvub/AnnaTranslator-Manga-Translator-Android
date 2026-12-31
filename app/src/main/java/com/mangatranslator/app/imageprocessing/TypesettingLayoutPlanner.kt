@@ -56,6 +56,11 @@ class TypesettingLayoutPlanner(
         val unconstrainedFit: FitResult
     )
 
+    private data class WrapUnit(
+        val text: String,
+        val spaceBefore: Boolean
+    )
+
     private data class FitResult(
         val fontSizePx: Float,
         val lines: List<String>,
@@ -82,7 +87,10 @@ class TypesettingLayoutPlanner(
             val rawText = region.englishTranslation.trim()
             val expressive = isExpressiveLettering(region, rawText, pageWidth, pageHeight)
             val boldItalic = region.textType == TextType.SFX || region.textType == TextType.THOUGHT
-            val hasNonLatinScript = rawText.any { ch -> ch in '\u0900'..'\u097F' || ch in '\u3040'..'\u9FFF' || ch in '\uAC00'..'\uD7AF' }
+            val hasNonLatinScript = targetLanguage in NON_UPPERCASE_LANGUAGES ||
+                containsArabicScript(rawText) ||
+                containsCjkScript(rawText) ||
+                rawText.any { ch -> ch in '\u0900'..'\u097F' }
             val shouldUppercase = !hasNonLatinScript && (
                 region.textType == TextType.SFX ||
                     (expressive && rawText.length <= 20) ||
@@ -265,7 +273,7 @@ class TypesettingLayoutPlanner(
         val maxSize = max(maxFontSize, minFontSize)
         val widthFloat = targetWidth.toFloat()
         val parsedParagraphs = text.split('\n')
-            .map { para -> para.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() } }
+            .map { para -> parseParagraphToUnits(para) }
             .filter { it.isNotEmpty() }
 
         fun tryFit(candidateSize: Float, heightSlack: Float): FitResult? {
@@ -327,7 +335,7 @@ class TypesettingLayoutPlanner(
         }
 
         // Last resort for pathologically narrow box: split oversized tokens cleanly without throwing
-        // Clamp to minimum font size floor — allow slight overflow rather than shrinking further
+        // Clamp to minimum font size floor - allow slight overflow rather than shrinking further
         val clampedMin = emergencyMin.coerceAtLeast(minFontPx)
         val fallbackLines = wrapWithForcedTokenSplit(text, widthFloat, clampedMin, boldItalic)
         val lineH = measurer.measureLineHeight(clampedMin, lineSpacingMult, boldItalic)
@@ -335,9 +343,12 @@ class TypesettingLayoutPlanner(
     }
 
     /**
-     * Wraps text strictly at whitespace boundaries so no English word is ever broken across lines.
+     * Wraps text cleanly across lines:
+     * - Word-level non-breaking wrapping for English, Indonesian, Hindi, Arabic, and spaced Korean.
+     * - Character/cluster-level wrapping with basic kinsoku rules for spaceless Japanese/Chinese text,
+     *   keeping attached ASCII words/numbers together as single units.
      * Rebalances line breaks across the minimum feasible line count for oval manga bubble symmetry.
-     * Returns null if any single whitespace-delimited token is wider than [maxWidth].
+     * Returns null if any single indivisible unit is wider than [maxWidth].
      */
     internal fun wrapLinesWithoutBreakingWords(
         text: String,
@@ -346,79 +357,179 @@ class TypesettingLayoutPlanner(
         boldItalic: Boolean
     ): List<String>? {
         val parsedParagraphs = text.split('\n')
-            .map { para -> para.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() } }
+            .map { para -> parseParagraphToUnits(para) }
             .filter { it.isNotEmpty() }
         return wrapParagraphsWithoutBreakingWords(parsedParagraphs, maxWidth, fontSizePx, boldItalic)
     }
 
+    private fun parseParagraphToUnits(paragraph: String): List<WrapUnit> {
+        val trimmed = paragraph.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (containsJapaneseOrChineseNoSpaceScript(trimmed)) {
+            return tokenizeCjkParagraph(trimmed)
+        }
+        return trimmed.split(WHITESPACE_REGEX)
+            .filter { it.isNotEmpty() }
+            .mapIndexed { idx, token -> WrapUnit(text = token, spaceBefore = idx > 0) }
+    }
+
+    private fun tokenizeCjkParagraph(paragraph: String): List<WrapUnit> {
+        val raw = mutableListOf<WrapUnit>()
+        var i = 0
+        var pendingSpace = false
+        while (i < paragraph.length) {
+            val ch = paragraph[i]
+            if (ch.isWhitespace()) {
+                pendingSpace = raw.isNotEmpty()
+                i++
+                continue
+            }
+            if (isAsciiWordChar(ch)) {
+                val start = i
+                i++
+                while (i < paragraph.length) {
+                    val cur = paragraph[i]
+                    if (isAsciiWordChar(cur) ||
+                        ((cur == '\'' || cur == '-') && i + 1 < paragraph.length && isAsciiWordChar(paragraph[i + 1]))
+                    ) {
+                        i++
+                    } else {
+                        break
+                    }
+                }
+                raw += WrapUnit(paragraph.substring(start, i), spaceBefore = pendingSpace)
+                pendingSpace = false
+            } else {
+                raw += WrapUnit(ch.toString(), spaceBefore = pendingSpace)
+                pendingSpace = false
+                i++
+            }
+        }
+        if (raw.isEmpty()) return emptyList()
+
+        // Attach opening brackets forward so a line never ends with an opening bracket
+        val forwardMerged = mutableListOf<WrapUnit>()
+        var idx = 0
+        while (idx < raw.size) {
+            if (raw[idx].text.length == 1 && raw[idx].text[0] in KINSOKU_NO_END && idx + 1 < raw.size) {
+                val prefix = StringBuilder(raw[idx].text)
+                val firstSpace = raw[idx].spaceBefore
+                idx++
+                while (idx < raw.size && raw[idx].text.length == 1 && raw[idx].text[0] in KINSOKU_NO_END && idx + 1 < raw.size) {
+                    prefix.append(raw[idx].text)
+                    idx++
+                }
+                prefix.append(raw[idx].text)
+                forwardMerged += WrapUnit(prefix.toString(), spaceBefore = firstSpace)
+                idx++
+            } else {
+                forwardMerged += raw[idx]
+                idx++
+            }
+        }
+
+        // Attach closing/trailing punctuation and small kana backward so a line never starts with them
+        val result = mutableListOf<WrapUnit>()
+        for (unit in forwardMerged) {
+            val isNoStart = unit.text.length == 1 && unit.text[0] in KINSOKU_NO_START
+            if (isNoStart && result.isNotEmpty()) {
+                val prev = result.removeAt(result.lastIndex)
+                result += prev.copy(text = prev.text + unit.text)
+            } else {
+                result += unit
+            }
+        }
+        return result
+    }
+
+    private fun isAsciiWordChar(ch: Char): Boolean =
+        ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9'
+
+    private fun joinUnits(units: List<WrapUnit>, start: Int, end: Int): String {
+        if (end <= start) return ""
+        val sb = StringBuilder()
+        for (idx in start until end) {
+            if (idx > start && units[idx].spaceBefore) sb.append(' ')
+            sb.append(units[idx].text)
+        }
+        return sb.toString()
+    }
+
     private fun wrapParagraphsWithoutBreakingWords(
-        parsedParagraphs: List<List<String>>,
+        parsedParagraphs: List<List<WrapUnit>>,
         maxWidth: Float,
         fontSizePx: Float,
         boldItalic: Boolean
     ): List<String>? {
         val allLines = mutableListOf<String>()
 
-        for (tokens in parsedParagraphs) {
-            if (tokens.isEmpty()) continue
-            val wordWidths = FloatArray(tokens.size)
-            for (k in tokens.indices) {
-                val w = measurer.measureWidth(tokens[k], fontSizePx, boldItalic)
+        for (units in parsedParagraphs) {
+            if (units.isEmpty()) continue
+            val unitWidths = FloatArray(units.size)
+            for (k in units.indices) {
+                val w = measurer.measureWidth(units[k].text, fontSizePx, boldItalic)
                 if (w > maxWidth) return null
-                wordWidths[k] = w
+                unitWidths[k] = w
             }
 
-            allLines += wrapBalancedParagraph(tokens, wordWidths, maxWidth, fontSizePx, boldItalic)
+            allLines += wrapBalancedParagraph(units, unitWidths, maxWidth, fontSizePx, boldItalic)
         }
         return if (allLines.isEmpty()) listOf("") else allLines
     }
 
     private fun wrapBalancedParagraph(
-        tokens: List<String>,
-        wordWidths: FloatArray,
+        units: List<WrapUnit>,
+        unitWidths: FloatArray,
         maxWidth: Float,
         fontSizePx: Float,
         boldItalic: Boolean
     ): List<String> {
-        if (tokens.size == 1) return tokens
+        if (units.size == 1) return listOf(units[0].text)
 
-        val n = tokens.size
+        val n = units.size
         val spaceW = measurer.measureWidth(" ", fontSizePx, boldItalic)
         val prefixSum = FloatArray(n + 1)
+        val spacePrefix = IntArray(n + 1)
         for (k in 0 until n) {
-            prefixSum[k + 1] = prefixSum[k] + wordWidths[k]
+            prefixSum[k + 1] = prefixSum[k] + unitWidths[k]
+            spacePrefix[k + 1] = spacePrefix[k] + if (units[k].spaceBefore) 1 else 0
         }
 
-        fun lineWidth(i: Int, j: Int): Float =
-            (prefixSum[j + 1] - prefixSum[i]) + (j - i) * spaceW
+        fun lineWidth(i: Int, j: Int): Float {
+            val spacesInside = spacePrefix[j + 1] - spacePrefix[i + 1]
+            return (prefixSum[j + 1] - prefixSum[i]) + spacesInside * spaceW
+        }
 
         // First find greedy line count so we never add extra vertical lines unnecessarily
         var greedyLines = 1
-        var curW = wordWidths[0]
+        var curW = unitWidths[0]
         for (i in 1 until n) {
-            val nextW = curW + spaceW + wordWidths[i]
+            val gap = if (units[i].spaceBefore) spaceW else 0f
+            val nextW = curW + gap + unitWidths[i]
             if (nextW <= maxWidth) {
                 curW = nextW
             } else {
                 greedyLines++
-                curW = wordWidths[i]
+                curW = unitWidths[i]
             }
         }
-        if (greedyLines == 1) return listOf(tokens.joinToString(" "))
+        if (greedyLines == 1) return listOf(joinUnits(units, 0, n))
         if (n > 42) {
             // Simple fast greedy wrap for extraordinarily huge narration blocks
             val lines = mutableListOf<String>()
-            val sb = StringBuilder(tokens[0])
-            var cw = wordWidths[0]
+            val sb = StringBuilder(units[0].text)
+            var cw = unitWidths[0]
             for (i in 1 until n) {
-                val candidateW = cw + spaceW + wordWidths[i]
+                val gap = if (units[i].spaceBefore) spaceW else 0f
+                val candidateW = cw + gap + unitWidths[i]
                 if (candidateW <= maxWidth) {
-                    sb.append(' ').append(tokens[i])
+                    if (units[i].spaceBefore) sb.append(' ')
+                    sb.append(units[i].text)
                     cw = candidateW
                 } else {
                     lines += sb.toString()
-                    sb.clear().append(tokens[i])
-                    cw = wordWidths[i]
+                    sb.clear().append(units[i].text)
+                    cw = unitWidths[i]
                 }
             }
             lines += sb.toString()
@@ -440,7 +551,7 @@ class TypesettingLayoutPlanner(
                 if (linesCount > greedyLines) continue
 
                 val slack = (maxWidth - w).toDouble()
-                // Penalize orphaned 1-word short trailing line slightly more to keep bubble aesthetic balanced
+                // Penalize orphaned 1-unit short trailing line slightly more to keep bubble aesthetic balanced
                 val trailingPenalty = if (j + 1 == n && i == j && maxWidth > 0f && w < maxWidth * 0.35f) {
                     (maxWidth * 0.25).let { it * it }
                 } else 0.0
@@ -459,24 +570,26 @@ class TypesettingLayoutPlanner(
             var idx = 0
             while (idx < n) {
                 val end = nextBreak[idx].coerceAtLeast(idx + 1)
-                out += tokens.subList(idx, end).joinToString(" ")
+                out += joinUnits(units, idx, end)
                 idx = end
             }
             return out
         }
 
         val fallback = mutableListOf<String>()
-        val sb = StringBuilder(tokens[0])
-        var cw = wordWidths[0]
+        val sb = StringBuilder(units[0].text)
+        var cw = unitWidths[0]
         for (i in 1 until n) {
-            val candidateW = cw + spaceW + wordWidths[i]
+            val gap = if (units[i].spaceBefore) spaceW else 0f
+            val candidateW = cw + gap + unitWidths[i]
             if (candidateW <= maxWidth) {
-                sb.append(' ').append(tokens[i])
+                if (units[i].spaceBefore) sb.append(' ')
+                sb.append(units[i].text)
                 cw = candidateW
             } else {
                 fallback += sb.toString()
-                sb.clear().append(tokens[i])
-                cw = wordWidths[i]
+                sb.clear().append(units[i].text)
+                cw = unitWidths[i]
             }
         }
         fallback += sb.toString()
@@ -526,6 +639,41 @@ class TypesettingLayoutPlanner(
 
     companion object {
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val NON_UPPERCASE_LANGUAGES = setOf("Arabic", "Hindi", "Japanese", "Korean", "Chinese")
+        private val KINSOKU_NO_START = setOf(
+            '。', '、', '！', '？', '，', '．', '：', '；',
+            '」', '』', '）', '】', '〉', '》', '〕', '…',
+            'ー', 'っ', 'ゃ', 'ゅ', 'ょ', 'ッ', 'ャ', 'ュ', 'ョ',
+            '・', '!', '?', '.', ','
+        )
+        private val KINSOKU_NO_END = setOf(
+            '「', '『', '（', '【', '〈', '《', '〔', '('
+        )
+
+        fun containsArabicScript(text: String): Boolean = text.any { ch ->
+            ch in '\u0600'..'\u06FF' ||
+                ch in '\u0750'..'\u077F' ||
+                ch in '\u08A0'..'\u08FF' ||
+                ch in '\uFB50'..'\uFDFF' ||
+                ch in '\uFE70'..'\uFEFF'
+        }
+
+        fun containsCjkScript(text: String): Boolean = text.any { ch ->
+            ch in '\u3040'..'\u30FF' ||
+                ch in '\u4E00'..'\u9FFF' ||
+                ch in '\u3400'..'\u4DBF' ||
+                ch in '\uF900'..'\uFAFF' ||
+                ch in '\uAC00'..'\uD7AF' ||
+                ch in '\u3000'..'\u303F' ||
+                ch in '\uFF00'..'\uFFEF'
+        }
+
+        fun containsJapaneseOrChineseNoSpaceScript(text: String): Boolean = text.any { ch ->
+            ch in '\u3040'..'\u30FF' ||
+                ch in '\u4E00'..'\u9FFF' ||
+                ch in '\u3400'..'\u4DBF' ||
+                ch in '\uF900'..'\uFAFF'
+        }
 
         fun isExpressiveLettering(
             region: DetectedRegion,
@@ -537,7 +685,9 @@ class TypesettingLayoutPlanner(
             val trimmed = text.trim()
             val wordCount = trimmed.split(WHITESPACE_REGEX).count { it.isNotEmpty() }
             val hasExclamation = trimmed.contains('!') || trimmed.contains("?!")
-            val isAllCapsEmphasis = trimmed.length >= 2 && trimmed.any { it.isLetter() } && trimmed == trimmed.uppercase()
+            val isAllCapsEmphasis = trimmed.length >= 2 &&
+                trimmed.any { it.isLowerCase() || it.isUpperCase() } &&
+                trimmed == trimmed.uppercase()
 
             val box = region.toNormalizedBox()
             val normW = box.xmax - box.xmin

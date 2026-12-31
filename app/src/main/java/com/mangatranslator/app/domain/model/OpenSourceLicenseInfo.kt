@@ -40,6 +40,12 @@ object OpenSourceLicenses {
             url = "https://easylist.to/"
         ),
         OpenSourceLicenseEntry(
+            name = "Baloo Bhaijaan 2 (res/font/baloo_bhaijaan_2.ttf)",
+            license = "SIL Open Font License 1.1 (Copyright 2019 The Baloo 2 Project Authors; assets/BalooBhaijaan2-OFL.txt)",
+            role = "Bundled variable Arabic typeface for comic dialogue and lettering",
+            url = "https://github.com/EkType/Baloo2"
+        ),
+        OpenSourceLicenseEntry(
             name = "AndroidX, Jetpack Compose, Room, Security-Crypto, OkHttp, Coil, Kotlinx Serialization",
             license = "Apache License 2.0",
             role = "UI, local SQLite cache/history, Keystore AES encryption, networking, and JSON serialization",

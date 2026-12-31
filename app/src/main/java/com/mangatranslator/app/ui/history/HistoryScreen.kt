@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -50,8 +51,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mangatranslator.app.data.export.ClipboardImageHelper
+import com.mangatranslator.app.data.local.LibraryGrouper
 import com.mangatranslator.app.data.local.LibrarySeriesGroup
 import com.mangatranslator.app.data.local.TranslationHistoryEntity
+import com.mangatranslator.app.domain.model.TranslationConfig
 import com.mangatranslator.app.ui.reader.LibraryReaderSession
 import com.mangatranslator.app.ui.theme.AnnaTheme
 import kotlinx.coroutines.Dispatchers
@@ -362,6 +365,7 @@ fun HistoryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LibraryChapterTile(
     group: LibrarySeriesGroup,
@@ -379,6 +383,7 @@ private fun LibraryChapterTile(
     val dateStr = remember(group.latestTimestamp) {
         SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(group.latestTimestamp))
     }
+    val availableLanguages = remember(group) { LibraryGrouper.availableLanguages(group) }
 
     Card(
         shape = RoundedCornerShape(10.dp),
@@ -440,6 +445,17 @@ private fun LibraryChapterTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (availableLanguages.isNotEmpty()) {
+                    Spacer(Modifier.height(5.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        availableLanguages.forEach { lang ->
+                            LibraryLanguagePill(language = lang)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -516,6 +532,14 @@ private fun LibraryPageTile(
                     Text("No img", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
+                LibraryLanguagePill(
+                    language = entity.targetLanguage,
+                    overImage = true,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                )
+
                 Surface(
                     shape = RoundedCornerShape(4.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
@@ -538,6 +562,17 @@ private fun LibraryPageTile(
                     text = pageLabel,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = TranslationConfig.targetLabel(entity.targetLanguage),
+                    fontSize = 10.5.sp,
+                    color = if (isLegacyLanguage(entity.targetLanguage)) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -589,41 +624,69 @@ private fun FullScreenLibraryReaderModal(
     val pages = session.pages
     if (pages.isEmpty()) return
 
+    val distinctLanguages = remember(pages) {
+        pages.map { it.targetLanguage }.distinct()
+    }
+    var selectedLanguageFilter by remember(session.groupKey) {
+        mutableStateOf<String?>(null)
+    }
+    val effectiveLanguageFilter = selectedLanguageFilter?.takeIf { it in distinctLanguages }
+    val displayedPages = remember(pages, effectiveLanguageFilter) {
+        if (effectiveLanguageFilter == null) pages
+        else pages.filter { it.targetLanguage == effectiveLanguageFilter }
+    }
+    if (displayedPages.isEmpty()) return
+
     var currentPageIdx by remember(session.groupKey) {
-        mutableIntStateOf(session.initialPageIndex.coerceIn(0, pages.lastIndex))
+        mutableIntStateOf(session.initialPageIndex.coerceIn(0, displayedPages.lastIndex))
+    }
+    var activePageId by remember(session.groupKey) {
+        mutableStateOf(displayedPages.getOrNull(currentPageIdx.coerceIn(0, displayedPages.lastIndex))?.id)
     }
     val pagerState = rememberPagerState(
-        initialPage = currentPageIdx.coerceIn(0, pages.lastIndex),
-        pageCount = { pages.size }
+        initialPage = currentPageIdx.coerceIn(0, displayedPages.lastIndex),
+        pageCount = { displayedPages.size }
     )
     val verticalListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = currentPageIdx.coerceIn(0, pages.lastIndex)
+        initialFirstVisibleItemIndex = currentPageIdx.coerceIn(0, displayedPages.lastIndex)
     )
-    LaunchedEffect(pagerState, session.isVerticalScrollMode) {
-        if (!session.isVerticalScrollMode) {
-            snapshotFlow { pagerState.currentPage }.collect { idx ->
-                if (idx in pages.indices) currentPageIdx = idx
-            }
-        }
-    }
-    LaunchedEffect(verticalListState, session.isVerticalScrollMode) {
-        if (session.isVerticalScrollMode) {
-            snapshotFlow { verticalListState.firstVisibleItemIndex }.collect { idx ->
-                if (idx in pages.indices) currentPageIdx = idx
-            }
-        }
-    }
-    LaunchedEffect(session.isVerticalScrollMode, pages.size) {
-        val target = currentPageIdx.coerceIn(0, pages.lastIndex)
+
+    LaunchedEffect(effectiveLanguageFilter, session.isVerticalScrollMode, displayedPages.size) {
+        val mappedIdx = activePageId?.let { id -> displayedPages.indexOfFirst { it.id == id } } ?: -1
+        val target = if (mappedIdx >= 0) mappedIdx else 0
+        currentPageIdx = target
+        activePageId = displayedPages.getOrNull(target)?.id
         if (session.isVerticalScrollMode) {
             verticalListState.scrollToItem(target)
         } else {
             pagerState.scrollToPage(target)
         }
     }
+    LaunchedEffect(pagerState, session.isVerticalScrollMode, displayedPages) {
+        if (!session.isVerticalScrollMode) {
+            snapshotFlow { pagerState.currentPage }.collect { idx ->
+                if (idx in displayedPages.indices) {
+                    currentPageIdx = idx
+                    activePageId = displayedPages[idx].id
+                }
+            }
+        }
+    }
+    LaunchedEffect(verticalListState, session.isVerticalScrollMode, displayedPages) {
+        if (session.isVerticalScrollMode) {
+            snapshotFlow { verticalListState.firstVisibleItemIndex }.collect { idx ->
+                if (idx in displayedPages.indices) {
+                    currentPageIdx = idx
+                    activePageId = displayedPages[idx].id
+                }
+            }
+        }
+    }
 
     var hudVisible by remember { mutableStateOf(true) }
-    val activePage = pages[currentPageIdx.coerceIn(0, pages.lastIndex)]
+    val safePageIdx = currentPageIdx.coerceIn(0, displayedPages.lastIndex)
+    val activePage = displayedPages[safePageIdx]
+    val activeLanguageLabel = TranslationConfig.targetLabel(activePage.targetLanguage)
 
     Dialog(
         onDismissRequest = onClose,
@@ -645,13 +708,13 @@ private fun FullScreenLibraryReaderModal(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        itemsIndexed(pages, key = { _, p -> p.id }) { _, page ->
+                        itemsIndexed(displayedPages, key = { _, p -> p.id }) { _, page ->
                             val path = if (session.showOriginal) page.originalImagePath else page.renderedImagePath
                             val bmp = rememberFullPageBitmap(path, "${page.timestamp}_$renderVersion")
                             if (bmp != null) {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = page.pageTitle,
+                                    contentDescription = "${page.pageTitle} (${TranslationConfig.targetLabel(page.targetLanguage)})",
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -672,7 +735,7 @@ private fun FullScreenLibraryReaderModal(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize()
                     ) { index ->
-                        val page = pages[index]
+                        val page = displayedPages.getOrNull(index) ?: return@HorizontalPager
                         val path = if (session.showOriginal) page.originalImagePath else page.renderedImagePath
                         val bmp = rememberFullPageBitmap(path, "${page.timestamp}_$renderVersion")
                         Box(
@@ -684,7 +747,7 @@ private fun FullScreenLibraryReaderModal(
                             if (bmp != null) {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = page.pageTitle,
+                                    contentDescription = "${page.pageTitle} (${TranslationConfig.targetLabel(page.targetLanguage)})",
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -698,52 +761,84 @@ private fun FullScreenLibraryReaderModal(
 
             if (hudVisible) {
                 val pageSourceUrl = activePage.sourceUrl.takeIf { it.startsWith("http") } ?: session.webUrl
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                text = session.title,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                ) {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text(
+                                    text = session.title,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (session.isVerticalScrollMode) {
+                                        "$activeLanguageLabel · Webtoon Scroll · ${safePageIdx + 1} / ${displayedPages.size}"
+                                    } else {
+                                        "$activeLanguageLabel · Page ${safePageIdx + 1} / ${displayedPages.size}"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFB4BAC4),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onClose) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Reader", tint = Color.White)
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = onToggleScrollMode) {
+                                Icon(
+                                    if (session.isVerticalScrollMode) Icons.Default.ViewCarousel else Icons.Default.SwapVert,
+                                    contentDescription = "Switch Swipe / Scroll",
+                                    tint = Color.White
+                                )
+                            }
+                            pageSourceUrl?.let { url ->
+                                IconButton(onClick = { onContinueWebChapter(url) }) {
+                                    Icon(Icons.Default.OpenInBrowser, contentDescription = "Open Source Page", tint = Color.White)
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color(0xE614171D)
+                        )
+                    )
+                    if (distinctLanguages.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xE614171D))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ReaderLanguageFilterChip(
+                                label = "All (${pages.size})",
+                                selected = effectiveLanguageFilter == null,
+                                onClick = { selectedLanguageFilter = null }
                             )
-                            Text(
-                                text = if (session.isVerticalScrollMode) {
-                                    "Webtoon Scroll · ${currentPageIdx + 1} / ${pages.size}"
-                                } else {
-                                    "Page ${currentPageIdx + 1} / ${pages.size}"
-                                },
-                                fontSize = 11.sp,
-                                color = Color(0xFFB4BAC4)
-                            )
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Reader", tint = Color.White)
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = onToggleScrollMode) {
-                            Icon(
-                                if (session.isVerticalScrollMode) Icons.Default.ViewCarousel else Icons.Default.SwapVert,
-                                contentDescription = "Switch Swipe / Scroll",
-                                tint = Color.White
-                            )
-                        }
-                        pageSourceUrl?.let { url ->
-                            IconButton(onClick = { onContinueWebChapter(url) }) {
-                                Icon(Icons.Default.OpenInBrowser, contentDescription = "Open Source Page", tint = Color.White)
+                            distinctLanguages.forEach { lang ->
+                                val count = pages.count { it.targetLanguage == lang }
+                                ReaderLanguageFilterChip(
+                                    label = "${TranslationConfig.targetLabel(lang)} ($count)",
+                                    selected = effectiveLanguageFilter == lang,
+                                    onClick = { selectedLanguageFilter = lang }
+                                )
                             }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color(0xE614171D)
-                    ),
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
+                    }
+                }
 
                 Surface(
                     color = Color(0xE614171D),
@@ -808,6 +903,80 @@ private fun FullScreenLibraryReaderModal(
                 }
             }
         }
+    }
+}
+
+private fun isLegacyLanguage(language: String): Boolean =
+    language.isBlank() || TranslationConfig.isLegacyTargetLanguage(language)
+
+private fun languageBadgeText(language: String): String = when {
+    language.isBlank() -> "Legacy"
+    else -> TranslationConfig.targetShortCode(language).takeIf { it != "?" } ?: language.take(6)
+}
+
+@Composable
+private fun LibraryLanguagePill(
+    language: String,
+    overImage: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val legacy = isLegacyLanguage(language)
+    val bgColor = when {
+        overImage && legacy -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f)
+        overImage -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+        legacy -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val contentColor = when {
+        legacy -> MaterialTheme.colorScheme.onTertiaryContainer
+        overImage -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    val borderColor = if (legacy) {
+        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = bgColor,
+        border = BorderStroke(0.75.dp, borderColor),
+        modifier = modifier
+    ) {
+        Text(
+            text = languageBadgeText(language),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}
+
+@Composable
+private fun ReaderLanguageFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF232833),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF3A4252)
+        ),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color(0xFFE5E7EB),
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
     }
 }
 

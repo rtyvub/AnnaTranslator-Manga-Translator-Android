@@ -18,11 +18,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -31,6 +33,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -58,36 +62,35 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.DragIndicator
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -111,10 +114,14 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -133,7 +140,9 @@ import com.mangatranslator.app.core.AppConstants
 import com.mangatranslator.app.data.local.LibraryGrouper
 import com.mangatranslator.app.data.local.LibrarySeriesGroup
 import com.mangatranslator.app.data.local.SavedBatchCheckpoint
+import com.mangatranslator.app.data.local.TranslationHistoryEntity
 import com.mangatranslator.app.data.security.SavedBookmark
+import com.mangatranslator.app.domain.engine.ProviderRegistry
 import com.mangatranslator.app.domain.model.AppThemeMode
 import com.mangatranslator.app.domain.model.DomSyncStatus
 import com.mangatranslator.app.domain.model.OmnibarSearchEngine
@@ -142,7 +151,9 @@ import com.mangatranslator.app.domain.model.ProcessingMode
 import com.mangatranslator.app.domain.model.ProgressEdge
 import com.mangatranslator.app.domain.model.ReadingDirectionMode
 import com.mangatranslator.app.domain.model.SmartScrollMode
+import com.mangatranslator.app.domain.model.SourceLanguage
 import com.mangatranslator.app.domain.model.TranslationConfig
+import com.mangatranslator.app.domain.model.TranslationTone
 import com.mangatranslator.app.ui.editor.RegionEditorScreen
 import com.mangatranslator.app.ui.history.HistoryScreen
 import com.mangatranslator.app.ui.settings.ApiKeySetupDialog
@@ -162,23 +173,25 @@ fun ReaderScreen(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     if (!uiState.settingsReady) return
+    val activeDocPageIndex = uiState.activeDocPageIndex
     val historyItems by viewModel.historyItems.collectAsState()
     val libraryGroups by viewModel.libraryGroups.collectAsState()
 
     // Extract stable sub-values to prevent unnecessary recompositions in child composables.
     // When batch progress updates change `isTranslating` or `progressStage`, only the reader
-    // tab's progress indicator recomposes — the bottom bar, settings tab, and library tab
+    // tab's progress indicator recomposes - the bottom bar, settings tab, and library tab
     // read these stable values and skip recomposition when they haven't changed.
     val activeTab = uiState.activeTab
     val config = uiState.config
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewClientRef by remember { mutableStateOf<MangaWebViewClient?>(null) }
+    var viewportCheckRunnable by remember { mutableStateOf<Runnable?>(null) }
     val supportsProfiles = remember {
         androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        if (supportsProfiles) {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
             val profiles = androidx.webkit.ProfileStore.getInstance()
             profiles.allProfileNames.filter { it.startsWith("anna_private_") }.forEach { name ->
                 // A loaded profile can only be removed after process restart.
@@ -187,15 +200,18 @@ fun ReaderScreen(
         }
         onDispose {
             webViewRef?.let { browser ->
+                viewportCheckRunnable?.let { browser.removeCallbacks(it) }
                 (browser.parent as? ViewGroup)?.removeView(browser)
                 browser.stopLoading()
                 browser.destroy()
             }
+            viewportCheckRunnable = null
         }
     }
     var mobileDefaultUa by remember { mutableStateOf<String?>(null) }
     var factoryInitialLoadedUrl by remember { mutableStateOf<String?>(null) }
     var showQuickControls by remember { mutableStateOf(false) }
+    var pendingPrivateModeChange by remember { mutableStateOf<Boolean?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -321,6 +337,100 @@ fun ReaderScreen(
         }
     }
 
+    // Restore original untranslated images in the live WebView DOM on target language switch
+    // (explicit non-toggling restore using dataset.originalSrc).
+    LaunchedEffect(activeTab, uiState.currentUrl, uiState.pendingWebOriginalRestoreIds, webViewRef) {
+        val ids = uiState.pendingWebOriginalRestoreIds
+        if (ids.isEmpty()) return@LaunchedEffect
+        if (uiState.currentUrl == null) {
+            viewModel.consumeWebOriginalRestoreIds(ids)
+            return@LaunchedEffect
+        }
+        if (activeTab != AppTab.READER) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        val fallbackMap = uiState.detectedImages.associate { it.id to it.originalSrc }
+        val payload = org.json.JSONArray().apply {
+            ids.forEach { id ->
+                put(
+                    org.json.JSONObject().apply {
+                        put("id", id)
+                        put("orig", fallbackMap[id].orEmpty())
+                    }
+                )
+            }
+        }.toString()
+        val js = """
+            (function(items){
+                if(!Array.isArray(items)) return 'NOOP';
+                var count = 0;
+                for(var i=0;i<items.length;i++){
+                    var item = items[i];
+                    var id = item.id || '';
+                    var fallback = item.orig || '';
+                    var el = document.querySelector('[data-manga-id="' + id.replace(/"/g, '\\"') + '"]');
+                    if(!el && fallback){
+                        var imgs = document.querySelectorAll('img');
+                        for(var j=0;j<imgs.length;j++){
+                            var c = imgs[j];
+                            if(c.dataset && (c.dataset.originalSrc===fallback || c.dataset.mangaTransferableSrc===fallback || c.dataset.mangaLastBestSrc===fallback)){
+                                el = c; break;
+                            }
+                        }
+                    }
+                    if(!el) continue;
+                    if(el.tagName==='CANVAS' || (el.dataset && el.dataset.mangaIsCanvas==='1')){
+                        var origCanvas = (el.dataset && el.dataset.originalSrc) || '';
+                        if(origCanvas){
+                            (function(canvasEl, srcUrl){
+                                var tmp = new Image();
+                                tmp.onload = function(){
+                                    var ctx = canvasEl.getContext('2d');
+                                    if(ctx){ ctx.clearRect(0,0,canvasEl.width,canvasEl.height); ctx.drawImage(tmp,0,0,canvasEl.width,canvasEl.height); }
+                                };
+                                tmp.src = srcUrl;
+                            })(el, origCanvas);
+                            if(el.dataset){ el.dataset.mangaTranslated = '0'; }
+                            count++;
+                        }
+                        continue;
+                    }
+                    var orig = (el.dataset && el.dataset.originalSrc) || fallback || '';
+                    if(orig){
+                        el.onload = null;
+                        el.onerror = null;
+                        if(el.src !== orig){ el.src = orig; }
+                        if(el.dataset){ el.dataset.mangaTranslated = '0'; }
+                        if(el.parentElement && el.parentElement.tagName==='PICTURE'){
+                            el.parentElement.querySelectorAll('source').forEach(function(s){
+                                var saved = s.getAttribute('data-manga-orig-srcset');
+                                if(saved){ s.setAttribute('srcset', saved); }
+                            });
+                        }
+                        count++;
+                    }
+                }
+                return String(count);
+            })($payload);
+        """.trimIndent()
+        wv.evaluateJavascript(js) {
+            viewModel.consumeWebOriginalRestoreIds(ids)
+        }
+    }
+
+    // Seed current viewport image ID when Translate Ahead is turned on or chapter images arrive
+    LaunchedEffect(activeTab, uiState.standaloneOriginalBitmap, uiState.translateAheadEnabled, uiState.detectedImages.size, webViewRef, webViewClientRef) {
+        if (activeTab != AppTab.READER || uiState.standaloneOriginalBitmap != null || uiState.detectedImages.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val wv = webViewRef ?: return@LaunchedEffect
+        val client = webViewClientRef ?: return@LaunchedEffect
+        client.getCurrentViewportImageId(wv) { visibleId ->
+            if (!visibleId.isNullOrBlank()) {
+                viewModel.onViewportWebImageChanged(visibleId)
+            }
+        }
+    }
+
     // Dispose WebView cleanly ONLY when browser session is explicitly closed
     LaunchedEffect(uiState.currentUrl == null) {
         if (uiState.currentUrl == null) {
@@ -396,8 +506,6 @@ fun ReaderScreen(
 
     var readerBarsVisible by remember { mutableStateOf(true) }
     var isUrlFocused by remember { mutableStateOf(false) }
-    var topOverlayHeightPx by remember { mutableIntStateOf(0) }
-    var topOverlayTotalHeightPx by remember { mutableIntStateOf(0) }
     var bottomNavOnlyHeightPx by remember { mutableIntStateOf(0) }
     var bottomNavTotalHeightPx by remember { mutableIntStateOf(0) }
     var bottomToolsHeightPx by remember { mutableIntStateOf(0) }
@@ -507,6 +615,15 @@ fun ReaderScreen(
                 append("GPU · ${config.selfHostedDetector}")
             }
         }
+    }
+
+    val activeModelDisplayLabel = remember(config.incognitoMode, config.processingMode, config.provider, config.modelName, config.selfHostedDetector) {
+        val base = if (config.processingMode == ProcessingMode.MOBILE_HYBRID) {
+            ProviderRegistry.resolveModelSpec(config.provider, config.modelName).displayName
+        } else {
+            "PC GPU · ${config.selfHostedDetector}"
+        }
+        if (config.incognitoMode) "Private · $base" else base
     }
 
     val isDarkActive = AnnaTheme.colors.isDark
@@ -619,15 +736,195 @@ fun ReaderScreen(
                         )
                     }
                 } else {
-                    // Full-bleed Reader Viewport (never resized on scroll, avoiding WebView reflow jitter)
-                    Box(
+                    // Stacked top chrome + fixed-size WebView viewport so fixed site headers
+                    // always sit below the omnibar and scrolling never resizes the WebView.
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(readerCanvasColor)
-                            .statusBarsPadding()
                             .navigationBarsPadding()
-                            .clipToBounds()
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .statusBarsPadding()
+                        ) {
+                            if (uiState.standaloneOriginalBitmap != null) {
+                                StandaloneImageTopBar(
+                                    title = uiState.standaloneSourceLabel ?: "Comic Page",
+                                    onOpenQuickControls = { showQuickControls = true },
+                                    onClose = { viewModel.exitStandaloneImageMode() }
+                                )
+                            } else if (uiState.currentUrl != null) {
+                                val activeHost = remember(uiState.currentUrl) {
+                                    runCatching { android.net.Uri.parse(uiState.currentUrl).host?.lowercase()?.removePrefix("www.") }.getOrNull().orEmpty()
+                                }
+                                val allowlistSet = remember(config.adBlockAllowlist) {
+                                    AdBlocker.parseAllowlist(config.adBlockAllowlist)
+                                }
+                                val isSiteShieldActive = config.adBlockEnabled && !AdBlocker.isHostAllowlisted(activeHost, allowlistSet)
+                                val isCurrentBookmarked = remember(uiState.currentUrl, uiState.bookmarks) {
+                                    val normCur = uiState.currentUrl?.let { LibraryGrouper.normalizeWebChapterUrl(it) }.orEmpty()
+                                    normCur.isNotBlank() && uiState.bookmarks.any {
+                                        LibraryGrouper.normalizeWebChapterUrl(it.url) == normCur
+                                    }
+                                }
+                                ReaderSlimOmnibar(
+                                    value = uiState.addressBarInput,
+                                    activeHost = activeHost,
+                                    onValueChange = { viewModel.updateAddressInput(it) },
+                                    onFocusChanged = { isUrlFocused = it },
+                                    onGo = { viewModel.navigateToInputUrl() },
+                                    canGoBack = uiState.webCanGoBack,
+                                    canGoForward = uiState.webCanGoForward,
+                                    isLoading = uiState.isWebLoading,
+                                    onBack = { viewModel.navigateWebBack() },
+                                    onForward = { viewModel.navigateWebForward() },
+                                    onRefresh = { viewModel.refreshActiveWebPage() },
+                                    showShield = config.adBlockEnabled && activeHost.isNotBlank(),
+                                    isShieldActive = isSiteShieldActive,
+                                    blockedCountOnPage = uiState.blockedAdsCountOnPage,
+                                    onToggleShield = {
+                                        if (activeHost.isNotBlank()) {
+                                            viewModel.toggleAdBlockForCurrentSite(activeHost)
+                                        }
+                                    },
+                                    showBookmarkAction = !config.incognitoMode && uiState.currentUrl?.startsWith("http") == true,
+                                    isBookmarked = isCurrentBookmarked,
+                                    onToggleBookmark = { viewModel.toggleBookmarkCurrentPage() },
+                                    isDesktopMode = uiState.isDesktopMode,
+                                    onToggleDesktopMode = { viewModel.toggleDesktopMode() },
+                                    isDarkTheme = isDarkActive,
+                                    onToggleTheme = onQuickToggleTheme,
+                                    smartScrollEnabled = config.smartScrollEnabled,
+                                    smartScrollMode = config.smartScrollMode,
+                                    onUpdateSmartScroll = { enabled, mode ->
+                                        viewModel.updateConfig(
+                                            config.copy(smartScrollEnabled = enabled, smartScrollMode = mode),
+                                            showMessage = false
+                                        )
+                                    },
+                                    isIncognito = config.incognitoMode,
+                                    onRequestTogglePrivateMode = { enablePrivate ->
+                                        pendingPrivateModeChange = enablePrivate
+                                    },
+                                    bookmarks = if (config.incognitoMode) emptyList() else uiState.bookmarks,
+                                    onOpenBookmark = { url -> viewModel.loadUrl(url) },
+                                    onOpenQuickControls = { showQuickControls = true },
+                                    onCloseReader = { viewModel.exitReaderToEmptyState() }
+                                )
+                            }
+
+                            uiState.recoverableCheckpoint?.let { cp ->
+                                if (!isBatchBusy) {
+                                    RecoverableBatchBanner(
+                                        checkpoint = cp,
+                                        onResume = { viewModel.resumeRecoverableBatch() },
+                                        onDismiss = { viewModel.dismissRecoverableBatch() }
+                                    )
+                                }
+                            }
+
+                            uiState.pendingDeepSeekFallback?.let { dsFallback ->
+                                if (!uiState.isTranslating) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Gemini safety filter blocked this page. Retry with DeepSeek?",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(
+                                                    onClick = { viewModel.retryWithDeepSeekFallback() },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(28.dp)
+                                                ) {
+                                                    Text("Retry w/ DeepSeek", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                IconButton(
+                                                    onClick = { viewModel.dismissDeepSeekFallback() },
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (failedSyncTarget != null && uiState.standaloneOriginalBitmap == null && !uiState.isTranslating) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Translation saved, but webpage image could not sync.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = { viewModel.requestRetryDomSync() },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
+                                        ) {
+                                            Text("Retry", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        TextButton(
+                                            onClick = { viewModel.openTranslatedWebImageStandalone(failedSyncTarget.id) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
+                                        ) {
+                                            Text("Open", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showBatchControls && uiState.currentUrl != null && uiState.standaloneOriginalBitmap == null) {
+                                BatchControlStrip(
+                                    batchState = batchState,
+                                    onPause = { viewModel.pauseBatchTranslation() },
+                                    onResume = {
+                                        viewModel.resumeBatchTranslation { _, _ -> }
+                                    },
+                                    onStop = { viewModel.stopBatchTranslation() },
+                                    onRetryFailed = {
+                                        viewModel.retryFailedWebImages { _, _ -> }
+                                    }
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .background(readerCanvasColor)
+                                .clipToBounds()
+                        ) {
                         val standaloneOrig = uiState.standaloneOriginalBitmap
                         val activeUrl = uiState.currentUrl
 
@@ -643,9 +940,6 @@ fun ReaderScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            translationY = barsAnimState.value * topOverlayHeightPx
-                                        }
                                         .verticalScroll(rememberScrollState())
                                         .clickable(
                                             interactionSource = interactionSource,
@@ -659,7 +953,7 @@ fun ReaderScreen(
                                         contentScale = ContentScale.FillWidth,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(Modifier.height(bottomNavReservedDp + 76.dp))
+                                    Spacer(Modifier.height(bottomNavReservedDp + 96.dp))
                                 }
                             }
 
@@ -676,7 +970,7 @@ fun ReaderScreen(
                                             existing
                                         } else {
                                             WebView(ctx).apply {
-                                            if (config.incognitoMode) {
+                                            if (config.incognitoMode && androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                                                 androidx.webkit.WebViewCompat.setProfile(this, "anna_private_" + java.util.UUID.randomUUID())
                                             }
                                                 layoutParams = ViewGroup.LayoutParams(
@@ -718,7 +1012,20 @@ fun ReaderScreen(
 
                                                 var scrollAccum = 0
                                                 var lastBarToggleMs = 0L
+                                                val settledViewportRunnable = Runnable {
+                                                    val clientNow = webViewClientRef
+                                                    if (isAttachedToWindow && clientNow != null) {
+                                                        clientNow.getCurrentViewportImageId(this) { visibleId ->
+                                                            if (!visibleId.isNullOrBlank()) {
+                                                                viewModel.onViewportWebImageChanged(visibleId)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                viewportCheckRunnable = settledViewportRunnable
                                                 setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                                                    removeCallbacks(settledViewportRunnable)
+                                                    postDelayed(settledViewportRunnable, 350L)
                                                     val dy = scrollY - oldScrollY
                                                     if (scrollY <= barTopRevealPx) {
                                                         scrollAccum = 0
@@ -943,73 +1250,81 @@ fun ReaderScreen(
                             }
                         }
 
-                        // Subtle frosted reveal pill at top edge when reader bars auto-hide
-                        if (!barsShown && !uiState.isTranslating) {
-                            Surface(
-                                onClick = { readerBarsVisible = true },
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xCC141A24),
-                                border = BorderStroke(0.75.dp, Color(0x2EFFFFFF)),
-                                shadowElevation = 2.dp,
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Show Controls",
-                                    tint = Color(0xFFE2E8F0),
-                                    modifier = Modifier
-                                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                                        .size(16.dp)
-                                )
-                            }
-                        }
-
-                        // Collapsible, vertically draggable & edge-snapping Chapter Action Dock
+                        // Collapsible, vertically draggable & edge-snapping floating Reader Action Dock
                         val showFloatingTranslate = hasActiveContent &&
                             !uiState.isTranslating &&
-                            !isBatchBusy &&
-                            (uiState.standaloneOriginalBitmap == null || uiState.standaloneTranslatedBitmap == null)
+                            !isBatchBusy
 
                         if (showFloatingTranslate) {
+                            val isWebMode = uiState.standaloneOriginalBitmap == null
+                            val activeDoc = uiState.activeDocumentSession
                             val chapterImages = uiState.detectedImages
-                            val untranslatedIds = remember(chapterImages) {
-                                chapterImages.filter { !it.isTranslated }.map { it.id }.toSet()
+                            val untranslatedIds = remember(chapterImages, config.targetLanguage) {
+                                chapterImages.filter { it.outputForLanguage(config.targetLanguage) == null }
+                                    .map { it.id }
+                                    .toSet()
                             }
-                            val untranslatedCount = untranslatedIds.size
-                            val validSelectedCount = remember(chapterImages, uiState.selectedWebImageIds) {
+                            val validSelectedCount = remember(chapterImages, uiState.selectedWebImageIds, untranslatedIds) {
                                 uiState.selectedWebImageIds.count { id -> id in untranslatedIds }
                             }
-                            val isAllSelected = untranslatedCount > 1 &&
-                                untranslatedIds.isNotEmpty() &&
-                                uiState.selectedWebImageIds.containsAll(untranslatedIds)
+                            val canOpenGallery = isWebMode || activeDoc != null
+                            val hasShownTranslation = if (isWebMode) {
+                                hasTranslated && uiState.currentPageShownLanguage != null
+                            } else {
+                                uiState.standaloneTranslatedBitmap != null && !uiState.standaloneShowOriginal
+                            }
+                            val canManualSaveCurrent = !config.incognitoMode &&
+                                !config.autoSaveToGallery &&
+                                hasShownTranslation &&
+                                uiState.lastTranslatedHistoryId == null
+                            val translateActionDescription = if (TranslationConfig.isLegacyTargetLanguage(config.targetLanguage)) {
+                                "Choose a supported target language to translate"
+                            } else {
+                                "Translate to ${TranslationConfig.targetLabel(config.targetLanguage)}"
+                            }
 
                             DraggableReaderActionDockOverlay(
-                                isWebMode = uiState.standaloneOriginalBitmap == null,
                                 barsShown = barsShown,
                                 barsAnimFraction = barsAnimState.value,
                                 bottomOverlayHeightPx = bottomNavOnlyHeightPx + bottomToolsHeightPx,
-                                topOverlayHeightPx = topOverlayHeightPx,
-                                totalChapterPages = chapterImages.size,
-                                translatedPages = chapterImages.count { it.isTranslated },
-                                untranslatedCount = untranslatedCount,
-                                selectedCount = validSelectedCount,
-                                isAllSelected = isAllSelected,
-                                onOpenGallery = { viewModel.openWebGallery() },
-                                onToggleAll = { viewModel.toggleSelectAllWebImages() },
+                                translateAheadEnabled = uiState.translateAheadEnabled,
+                                isPreparingNextPage = uiState.isPreparingNextPage,
+                                selectedCount = if (isWebMode) validSelectedCount else 0,
+                                translateContentDescription = translateActionDescription,
+                                canOpenGallery = canOpenGallery,
+                                showSaveToLibrary = canManualSaveCurrent,
+                                showDocPageActions = !isWebMode && activeDoc != null && activeDocPageIndex != null,
+                                canPrevDocPage = activeDocPageIndex != null && activeDocPageIndex > 0,
+                                canNextDocPage = activeDoc != null && activeDocPageIndex != null && activeDocPageIndex + 1 < activeDoc.totalPages,
+                                onToggleAhead = { viewModel.requestToggleTranslateAhead() },
+                                onOpenGallery = {
+                                    if (isWebMode) viewModel.openWebGallery()
+                                    else viewModel.openActiveDocumentGallery()
+                                },
+                                onSaveToLibrary = { viewModel.saveCurrentPageToLibrary() },
+                                onPrevDocPage = {
+                                    activeDocPageIndex?.takeIf { it > 0 }?.let { idx ->
+                                        viewModel.openDocumentPageInReader(idx - 1)
+                                    }
+                                },
+                                onNextDocPage = {
+                                    val total = activeDoc?.totalPages ?: 0
+                                    activeDocPageIndex?.takeIf { it + 1 < total }?.let { idx ->
+                                        viewModel.openDocumentPageInReader(idx + 1)
+                                    }
+                                },
                                 onTranslate = {
                                     val client = webViewClientRef
                                     val webView = webViewRef
-                                    if (uiState.standaloneOriginalBitmap != null || (client != null && webView != null)) {
-                                        if (validSelectedCount > 0 && uiState.standaloneOriginalBitmap == null && client != null && webView != null) {
+                                    if (!isWebMode) {
+                                        viewModel.translateActiveContent(null) { _, _ -> }
+                                    } else if (client != null && webView != null) {
+                                        if (validSelectedCount > 0) {
                                             viewModel.translateSelectedWebImages { _, _ -> }
-                                        } else if (client != null && webView != null && uiState.standaloneOriginalBitmap == null) {
+                                        } else {
                                             client.getCurrentViewportImageId(webView) { visibleId ->
                                                 viewModel.translateActiveContent(visibleId) { _, _ -> }
                                             }
-                                        } else {
-                                            viewModel.translateActiveContent(null) { _, _ -> }
                                         }
                                     }
                                 },
@@ -1038,191 +1353,9 @@ fun ReaderScreen(
                                     onStopSingle = if (batchState.totalCount <= 1) {
                                         { viewModel.stopBatchTranslation() }
                                     } else null,
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .graphicsLayer {
-                                            translationY = barsAnimState.value * topOverlayHeightPx
-                                        }
+                                    modifier = Modifier.align(Alignment.TopCenter)
                                 )
                             }
-                        }
-                    }
-
-                    // Top Overlay Chrome (slim omnibar or standalone bar, smoothly translates off-screen on scroll)
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .onGloballyPositioned { topOverlayTotalHeightPx = it.size.height }
-                            .graphicsLayer {
-                                val slidePx = if (topOverlayTotalHeightPx > 0) topOverlayTotalHeightPx else topOverlayHeightPx
-                                translationY = -(1f - barsAnimState.value) * slidePx
-                                alpha = (barsAnimState.value * 2f).coerceIn(0f, 1f)
-                            }
-                            .background(MaterialTheme.colorScheme.surface)
-                            .statusBarsPadding()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onGloballyPositioned { topOverlayHeightPx = it.size.height }
-                        ) {
-                        if (uiState.standaloneOriginalBitmap != null) {
-                            StandaloneImageTopBar(
-                                title = uiState.standaloneSourceLabel ?: "Comic Page",
-                                onOpenQuickControls = { showQuickControls = true },
-                                onClose = { viewModel.exitStandaloneImageMode() }
-                            )
-                        } else if (uiState.currentUrl != null) {
-                            val activeHost = remember(uiState.currentUrl) {
-                                runCatching { android.net.Uri.parse(uiState.currentUrl).host?.lowercase()?.removePrefix("www.") }.getOrNull().orEmpty()
-                            }
-                            val allowlistSet = remember(config.adBlockAllowlist) {
-                                AdBlocker.parseAllowlist(config.adBlockAllowlist)
-                            }
-                            val isSiteShieldActive = config.adBlockEnabled && !AdBlocker.isHostAllowlisted(activeHost, allowlistSet)
-                            val isCurrentBookmarked = remember(uiState.currentUrl, uiState.bookmarks) {
-                                val normCur = uiState.currentUrl?.let { LibraryGrouper.normalizeWebChapterUrl(it) }.orEmpty()
-                                normCur.isNotBlank() && uiState.bookmarks.any {
-                                    LibraryGrouper.normalizeWebChapterUrl(it.url) == normCur
-                                }
-                            }
-                            ReaderSlimOmnibar(
-                                value = uiState.addressBarInput,
-                                activeHost = activeHost,
-                                onValueChange = { viewModel.updateAddressInput(it) },
-                                onFocusChanged = { isUrlFocused = it },
-                                onGo = { viewModel.navigateToInputUrl() },
-                                canGoBack = uiState.webCanGoBack,
-                                canGoForward = uiState.webCanGoForward,
-                                isLoading = uiState.isWebLoading,
-                                onBack = { viewModel.navigateWebBack() },
-                                onForward = { viewModel.navigateWebForward() },
-                                onRefresh = { viewModel.refreshActiveWebPage() },
-                                showShield = config.adBlockEnabled && activeHost.isNotBlank(),
-                                isShieldActive = isSiteShieldActive,
-                                blockedCountOnPage = uiState.blockedAdsCountOnPage,
-                                onToggleShield = {
-                                    if (activeHost.isNotBlank()) {
-                                        viewModel.toggleAdBlockForCurrentSite(activeHost)
-                                    }
-                                },
-                                showBookmarkAction = !config.incognitoMode && uiState.currentUrl?.startsWith("http") == true,
-                                isBookmarked = isCurrentBookmarked,
-                                onToggleBookmark = { viewModel.toggleBookmarkCurrentPage() },
-                                isDesktopMode = uiState.isDesktopMode,
-                                onToggleDesktopMode = { viewModel.toggleDesktopMode() },
-                                modelSummary = activeModelSummary,
-                                isDarkTheme = isDarkActive,
-                                onToggleTheme = onQuickToggleTheme,
-                                onOpenQuickControls = { showQuickControls = true },
-                                onResetSeriesCast = { viewModel.resetActiveSeriesCastMemory() },
-                                onImportImage = { imagePickerLauncher.launch("image/*") },
-                                onImportDocument = { launchDocumentPicker() },
-                                onPasteImage = { viewModel.pasteImageFromClipboard() },
-                                onCloseReader = { viewModel.exitReaderToEmptyState() }
-                            )
-                        }
-
-                        uiState.recoverableCheckpoint?.let { cp ->
-                            if (!isBatchBusy) {
-                                RecoverableBatchBanner(
-                                    checkpoint = cp,
-                                    onResume = { viewModel.resumeRecoverableBatch() },
-                                    onDismiss = { viewModel.dismissRecoverableBatch() }
-                                )
-                            }
-                        }
-
-                        uiState.pendingDeepSeekFallback?.let { dsFallback ->
-                            if (!uiState.isTranslating) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Gemini safety filter blocked this page. Retry with DeepSeek?",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(
-                                                onClick = { viewModel.retryWithDeepSeekFallback() },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(28.dp)
-                                            ) {
-                                                Text("Retry w/ DeepSeek", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                            }
-                                            IconButton(
-                                                onClick = { viewModel.dismissDeepSeekFallback() },
-                                                modifier = Modifier.size(26.dp)
-                                            ) {
-                                                Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (failedSyncTarget != null && uiState.standaloneOriginalBitmap == null && !uiState.isTranslating) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f))
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Translation saved, but webpage image could not sync.",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(
-                                        onClick = { viewModel.requestRetryDomSync() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(26.dp)
-                                    ) {
-                                        Text("Retry", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    TextButton(
-                                        onClick = { viewModel.openTranslatedWebImageStandalone(failedSyncTarget.id) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(26.dp)
-                                    ) {
-                                        Text("Open", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (showBatchControls && uiState.currentUrl != null && uiState.standaloneOriginalBitmap == null) {
-                            BatchControlStrip(
-                                batchState = batchState,
-                                onPause = { viewModel.pauseBatchTranslation() },
-                                onResume = {
-                                    viewModel.resumeBatchTranslation { _, _ -> }
-                                },
-                                onStop = { viewModel.stopBatchTranslation() },
-                                onRetryFailed = {
-                                    viewModel.retryFailedWebImages { _, _ -> }
-                                }
-                            )
                         }
                         }
                     }
@@ -1287,6 +1420,58 @@ fun ReaderScreen(
                         .fillMaxWidth()
                         .onGloballyPositioned { bottomToolsHeightPx = it.size.height }
                 ) {
+                    val activeDoc = uiState.activeDocumentSession
+                    if (activeDoc != null && activeDocPageIndex != null && uiState.standaloneOriginalBitmap != null) {
+                        DocumentReaderNavBar(
+                            currentPageIndex = activeDocPageIndex,
+                            totalPages = activeDoc.totalPages,
+                            enabled = !uiState.isTranslating,
+                            onPrev = {
+                                if (activeDocPageIndex > 0) {
+                                    viewModel.openDocumentPageInReader(activeDocPageIndex - 1)
+                                }
+                            },
+                            onNext = {
+                                if (activeDocPageIndex + 1 < activeDoc.totalPages) {
+                                    viewModel.openDocumentPageInReader(activeDocPageIndex + 1)
+                                }
+                            },
+                            onOpenGallery = { viewModel.openActiveDocumentGallery() }
+                        )
+                    }
+
+                    val isLegacyTurkishTarget = TranslationConfig.isLegacyTargetLanguage(config.targetLanguage)
+                    val shouldShowLanguageBanner = !uiState.isTranslating && !isBatchBusy && (
+                        isLegacyTurkishTarget ||
+                            uiState.activePageVersions.isNotEmpty() ||
+                            (uiState.currentPageShownLanguage == null && (
+                                uiState.standaloneOriginalBitmap != null || uiState.detectedImages.isNotEmpty()
+                                ))
+                        )
+                    if (shouldShowLanguageBanner) {
+                        LanguageVersionsBanner(
+                            targetLanguage = config.targetLanguage,
+                            currentPageShownLanguage = uiState.currentPageShownLanguage,
+                            showingOriginal = uiState.standaloneShowOriginal || uiState.currentPageShownLanguage == null,
+                            activeHistoryId = uiState.lastTranslatedHistoryId,
+                            versions = uiState.activePageVersions,
+                            onTranslateToTarget = {
+                                val client = webViewClientRef
+                                val webView = webViewRef
+                                if (uiState.standaloneOriginalBitmap != null) {
+                                    viewModel.translateActiveContent(null) { _, _ -> }
+                                } else if (client != null && webView != null) {
+                                    client.getCurrentViewportImageId(webView) { visibleId ->
+                                        viewModel.translateActiveContent(visibleId) { _, _ -> }
+                                    }
+                                }
+                            },
+                            onOpenLanguagePicker = { showQuickControls = true },
+                            onShowOriginal = { viewModel.showOriginalForActivePage() },
+                            onShowVersion = { entity -> viewModel.showSavedVersionInReader(entity) }
+                        )
+                    }
+
                     val diagnosticsMetrics = uiState.lastMetrics
                     if (uiState.config.advancedDiagnosticsEnabled && diagnosticsMetrics != null && hasTranslated && !uiState.isTranslating) {
                         ExpandableDiagnosticsPanel(
@@ -1294,39 +1479,6 @@ fun ReaderScreen(
                             fallbackModelName = uiState.config.modelName,
                             expanded = uiState.isDiagnosticsExpanded,
                             onToggleExpand = { viewModel.toggleDiagnosticsExpanded() }
-                        )
-                    }
-
-                    if (hasTranslated && !uiState.isTranslating) {
-                        val canManualSaveCurrent = !config.incognitoMode &&
-                            !config.autoSaveToGallery &&
-                            uiState.lastTranslatedHistoryId == null
-                        TranslatedPageToolbar(
-                            showingOriginal = uiState.standaloneShowOriginal,
-                            showReTranslate = uiState.standaloneOriginalBitmap != null,
-                            showSaveToLibrary = canManualSaveCurrent,
-                            isSavedToLibrary = uiState.lastTranslatedHistoryId != null,
-                            onSaveToLibrary = { viewModel.saveCurrentPageToLibrary() },
-                            onToggleOriginal = {
-                                if (uiState.standaloneOriginalBitmap != null) {
-                                    viewModel.toggleStandaloneOriginal()
-                                } else {
-                                    val client = webViewClientRef
-                                    val webView = webViewRef
-                                    val targetId = uiState.lastTranslatedWebImageId
-                                        ?: uiState.detectedImages.firstOrNull { it.isTranslated }?.id
-                                    if (client != null && webView != null && targetId != null) {
-                                        val orig = uiState.detectedImages.firstOrNull { it.id == targetId }?.originalSrc.orEmpty()
-                                        client.toggleOriginalInDom(webView, targetId, orig)
-                                    }
-                                }
-                            },
-                            onReTranslate = {
-                                viewModel.translateActiveContent(null) { _, _ -> }
-                            },
-                            onEdit = { viewModel.openEditorForCurrentPage() },
-                            onSave = { exportPng { viewModel.exportCurrentOrHistory() } },
-                            onShare = { viewModel.shareCurrentOrHistory() }
                         )
                     }
                 }
@@ -1402,6 +1554,7 @@ fun ReaderScreen(
             currentRefererUrl = uiState.currentUrl,
             webViewUserAgent = uiState.webViewUserAgent,
             privateMode = config.incognitoMode,
+            activeTargetLanguage = config.targetLanguage,
             onToggleSelect = { viewModel.toggleWebImageSelection(it) },
             onSelectAllRemaining = { viewModel.selectAllUntranslatedWebImages() },
             onClearSelection = { viewModel.clearWebImageSelection() },
@@ -1427,15 +1580,16 @@ fun ReaderScreen(
         val activeDoc = uiState.activeDocumentSession!!
         DocumentGalleryModal(
             session = activeDoc,
+            activeTargetLanguage = config.targetLanguage,
             selectedIndices = uiState.selectedDocPageIndices,
             batchState = uiState.batchState,
             isDocumentBatchRunning = uiState.isDocumentBatchActive || (uiState.isTranslating && uiState.isDocumentBatchActive),
             onToggleSelect = { viewModel.toggleDocPageSelection(it) },
             onSelectAllPending = { viewModel.selectAllPendingDocPages() },
             onClearSelection = { viewModel.clearDocPageSelection() },
-            onTranslateSelectedOrAll = { viewModel.translateSelectedDocumentPages() },
+            onTranslateSelected = { viewModel.translateSelectedDocumentPages() },
             onTranslateSinglePage = { viewModel.translateSingleDocumentPage(it) },
-            onViewTranslatedPage = { viewModel.viewTranslatedDocPageInReader(it) },
+            onOpenPageInReader = { viewModel.openDocumentPageInReader(it) },
             onPause = { viewModel.pauseBatchTranslation() },
             onResume = { viewModel.resumeBatchTranslation { _, _ -> } },
             onStop = { viewModel.stopBatchTranslation() },
@@ -1445,6 +1599,31 @@ fun ReaderScreen(
                 createDocPdfLauncher.launch("${baseName}_translated.pdf")
             },
             onDismiss = { viewModel.closeDocumentGallery() }
+        )
+    }
+
+    if (uiState.pendingTranslateAheadOptInDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissTranslateAheadOptIn() },
+            title = {
+                Text(
+                    text = "Enable Translate Ahead?",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text("Translates up to 2 pages ahead using your API key.")
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissTranslateAheadOptIn() }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmTranslateAheadOptIn() }) {
+                    Text("Enable Ahead")
+                }
+            }
         )
     }
 
@@ -1462,19 +1641,51 @@ fun ReaderScreen(
     }
 
     if (showQuickControls) {
-        val activeHost = remember(uiState.currentUrl) {
-            runCatching { android.net.Uri.parse(uiState.currentUrl).host?.lowercase()?.removePrefix("www.") }.getOrNull().orEmpty()
-        }
         QuickReaderControlsSheet(
             config = config,
-            activeHost = activeHost,
-            hasSeriesResetAction = hasActiveContent,
+            activeModelLabel = activeModelDisplayLabel,
             onUpdateConfig = { updated -> viewModel.updateConfig(updated, showMessage = false) },
-            onToggleSiteAdBlock = {
-                if (activeHost.isNotBlank()) viewModel.toggleAdBlockForCurrentSite(activeHost)
-            },
-            onResetSeriesCast = { viewModel.resetActiveSeriesCastMemory() },
             onDismiss = { showQuickControls = false }
+        )
+    }
+
+    pendingPrivateModeChange?.let { enablePrivate ->
+        AlertDialog(
+            onDismissRequest = { pendingPrivateModeChange = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (enablePrivate) "Turn on Private mode?" else "Turn off Private mode?",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (enablePrivate) {
+                        "Switching Private mode closes the current reader and clears active temporary data. Pages are not saved to Library while Private mode is on."
+                    } else {
+                        "Switching Private mode closes the current reader and clears private session pages so normal browsing can start cleanly."
+                    },
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingPrivateModeChange = null
+                        viewModel.updateConfig(config.copy(incognitoMode = enablePrivate), showMessage = false)
+                    }
+                ) {
+                    Text(if (enablePrivate) "Turn on" else "Turn off", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPrivateModeChange = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }
@@ -1890,14 +2101,16 @@ private fun ReaderSlimOmnibar(
     onToggleBookmark: () -> Unit = {},
     isDesktopMode: Boolean = false,
     onToggleDesktopMode: () -> Unit = {},
-    modelSummary: String,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
+    smartScrollEnabled: Boolean,
+    smartScrollMode: SmartScrollMode,
+    onUpdateSmartScroll: (Boolean, SmartScrollMode) -> Unit,
+    isIncognito: Boolean,
+    onRequestTogglePrivateMode: (Boolean) -> Unit,
+    bookmarks: List<SavedBookmark> = emptyList(),
+    onOpenBookmark: (String) -> Unit = {},
     onOpenQuickControls: () -> Unit,
-    onResetSeriesCast: () -> Unit,
-    onImportImage: () -> Unit,
-    onImportDocument: () -> Unit,
-    onPasteImage: () -> Unit,
     onCloseReader: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -1905,6 +2118,7 @@ private fun ReaderSlimOmnibar(
     var isEditing by remember { mutableStateOf(false) }
     var sawFocus by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var menuPage by remember { mutableStateOf(BrowserMenuPage.MAIN) }
     var showShieldMenu by remember { mutableStateOf(false) }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(value)) }
 
@@ -2206,15 +2420,22 @@ private fun ReaderSlimOmnibar(
                     }
                 }
 
-                // Overflow menu with Chrome-style quick strip, model info, import actions & Close Reader
+                // Compact browser overflow menu: 4-shortcut top strip + browser options & bookmarks
                 Box {
+                    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                    val maxMenuWidth = (screenWidthDp - 20).coerceIn(220, 272).dp
+                    val minMenuWidth = 240.dp.coerceAtMost(maxMenuWidth)
+
                     IconButton(
-                        onClick = { showMenu = true },
+                        onClick = {
+                            menuPage = BrowserMenuPage.MAIN
+                            showMenu = true
+                        },
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Reader menu",
+                            contentDescription = "Browser menu",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
@@ -2222,259 +2443,257 @@ private fun ReaderSlimOmnibar(
 
                     DropdownMenu(
                         expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
+                        onDismissRequest = {
+                            showMenu = false
+                            menuPage = BrowserMenuPage.MAIN
+                        },
                         containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.widthIn(min = 236.dp)
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.widthIn(min = minMenuWidth, max = maxMenuWidth)
                     ) {
-                        // Chrome-style 4-icon strip: Back | Forward | Shield | Controls
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OmnibarStripAction(
-                                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                label = "Back",
-                                enabled = canGoBack,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                onClick = {
-                                    showMenu = false
-                                    onBack()
+                        AnimatedContent(
+                            targetState = menuPage,
+                            transitionSpec = {
+                                val forward = targetState != BrowserMenuPage.MAIN
+                                val enterOffset: (Int) -> Int = { full -> if (forward) full / 6 else -full / 6 }
+                                val exitOffset: (Int) -> Int = { full -> if (forward) -full / 6 else full / 6 }
+                                (fadeIn(tween(150)) + slideInHorizontally(tween(150), enterOffset)) togetherWith
+                                    (fadeOut(tween(110)) + slideOutHorizontally(tween(110), exitOffset))
+                            },
+                            label = "browser_menu_page"
+                        ) { page ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                when (page) {
+                                    BrowserMenuPage.MAIN -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            OmnibarStripAction(
+                                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                                label = "Back",
+                                                enabled = canGoBack,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    showMenu = false
+                                                    menuPage = BrowserMenuPage.MAIN
+                                                    onBack()
+                                                }
+                                            )
+                                            OmnibarStripAction(
+                                                icon = Icons.AutoMirrored.Filled.ArrowForward,
+                                                label = "Forward",
+                                                enabled = canGoForward,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    showMenu = false
+                                                    menuPage = BrowserMenuPage.MAIN
+                                                    onForward()
+                                                }
+                                            )
+                                            OmnibarStripAction(
+                                                icon = Icons.Outlined.Home,
+                                                label = "Home",
+                                                enabled = true,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    showMenu = false
+                                                    menuPage = BrowserMenuPage.MAIN
+                                                    onCloseReader()
+                                                }
+                                            )
+                                            TranslationSettingsShortcutButton(
+                                                onClick = {
+                                                    showMenu = false
+                                                    menuPage = BrowserMenuPage.MAIN
+                                                    onOpenQuickControls()
+                                                }
+                                            )
+                                        }
+
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        )
+
+                                        BrowserMenuNavRow(
+                                            label = "Smart comic scrolling",
+                                            value = smartScrollShortLabel(smartScrollEnabled, smartScrollMode),
+                                            onClick = { menuPage = BrowserMenuPage.SMART_SCROLL }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                        )
+                                        BrowserMenuSwitchRow(
+                                            label = "Dark mode",
+                                            checked = isDarkTheme,
+                                            onCheckedChange = { onToggleTheme() }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                        )
+                                        BrowserMenuSwitchRow(
+                                            label = "Desktop site",
+                                            checked = isDesktopMode,
+                                            onCheckedChange = { onToggleDesktopMode() }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                        )
+                                        BrowserMenuSwitchRow(
+                                            label = "Private mode",
+                                            checked = isIncognito,
+                                            onCheckedChange = { enablePrivate ->
+                                                showMenu = false
+                                                menuPage = BrowserMenuPage.MAIN
+                                                onRequestTogglePrivateMode(enablePrivate)
+                                            }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                        )
+                                        BrowserMenuNavRow(
+                                            label = "Bookmarks",
+                                            onClick = { menuPage = BrowserMenuPage.BOOKMARKS }
+                                        )
+                                    }
+
+                                    BrowserMenuPage.SMART_SCROLL -> {
+                                        BrowserMenuSubHeader(
+                                            title = "Smart comic scrolling",
+                                            onBack = { menuPage = BrowserMenuPage.MAIN }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                        SmartScrollMode.entries.forEachIndexed { idx, sMode ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    thickness = 1.dp,
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                                )
+                                            }
+                                            val modeLabel = when (sMode) {
+                                                SmartScrollMode.AUTO -> "Auto"
+                                                SmartScrollMode.VERTICAL -> "Vertical"
+                                                SmartScrollMode.HORIZONTAL -> "Horizontal"
+                                            }
+                                            BrowserMenuOptionRow(
+                                                label = modeLabel,
+                                                selected = smartScrollEnabled && smartScrollMode == sMode,
+                                                onClick = {
+                                                    onUpdateSmartScroll(true, sMode)
+                                                    menuPage = BrowserMenuPage.MAIN
+                                                }
+                                            )
+                                        }
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                        )
+                                        BrowserMenuOptionRow(
+                                            label = "Off",
+                                            selected = !smartScrollEnabled,
+                                            onClick = {
+                                                onUpdateSmartScroll(false, smartScrollMode)
+                                                menuPage = BrowserMenuPage.MAIN
+                                            }
+                                        )
+                                    }
+
+                                    BrowserMenuPage.BOOKMARKS -> {
+                                        BrowserMenuSubHeader(
+                                            title = "Bookmarks",
+                                            onBack = { menuPage = BrowserMenuPage.MAIN }
+                                        )
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                        when {
+                                            isIncognito -> {
+                                                Text(
+                                                    text = "Bookmarks are hidden while Private mode is on.",
+                                                    fontSize = 12.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                                                )
+                                            }
+                                            bookmarks.isEmpty() -> {
+                                                Text(
+                                                    text = "No saved sites yet. Tap the bookmark icon beside the address bar to save one.",
+                                                    fontSize = 12.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                                                )
+                                            }
+                                            else -> {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 260.dp)
+                                                        .verticalScroll(rememberScrollState())
+                                                ) {
+                                                    bookmarks.forEachIndexed { idx, bm ->
+                                                        if (idx > 0) {
+                                                            HorizontalDivider(
+                                                                thickness = 1.dp,
+                                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                                            )
+                                                        }
+                                                        val host = remember(bm.url) {
+                                                            runCatching {
+                                                                android.net.Uri.parse(bm.url).host?.removePrefix("www.") ?: bm.url
+                                                            }.getOrDefault(bm.url)
+                                                        }
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 46.dp)
+                                                                .clickable {
+                                                                    showMenu = false
+                                                                    menuPage = BrowserMenuPage.MAIN
+                                                                    onOpenBookmark(bm.url)
+                                                                }
+                                                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                                            verticalArrangement = Arrangement.Center
+                                                        ) {
+                                                            Text(
+                                                                text = bm.title.ifBlank { host },
+                                                                fontSize = 13.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = host,
+                                                                fontSize = 11.5.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            )
-                            OmnibarStripAction(
-                                icon = Icons.AutoMirrored.Filled.ArrowForward,
-                                label = "Forward",
-                                enabled = canGoForward,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                onClick = {
-                                    showMenu = false
-                                    onForward()
-                                }
-                            )
-                            OmnibarStripAction(
-                                icon = Icons.Default.Shield,
-                                label = if (isShieldActive) "Shield" else "Paused",
-                                enabled = showShield,
-                                tint = if (isShieldActive) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    onToggleShield()
-                                }
-                            )
-                            OmnibarStripAction(
-                                icon = Icons.Default.Tune,
-                                label = "Controls",
-                                enabled = true,
-                                tint = MaterialTheme.colorScheme.primary,
-                                onClick = {
-                                    showMenu = false
-                                    onOpenQuickControls()
-                                }
-                            )
+                            }
                         }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(
-                                        text = "Active Translator",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = modelSummary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onOpenQuickControls()
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (isDarkTheme) "Dark Mode: On" else "Dark Mode: Off",
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onToggleTheme()
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (isDesktopMode) "Desktop Site: On" else "Desktop Site: Off",
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isDesktopMode) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onToggleDesktopMode()
-                            }
-                        )
-
-                        if (showBookmarkAction) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (isBookmarked) "Remove Bookmark" else "Bookmark Site",
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    onToggleBookmark()
-                                }
-                            )
-                        }
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Reset Series Cast Memory",
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onResetSeriesCast()
-                            }
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        DropdownMenuItem(
-                            text = { Text("Import Image", fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Image,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onImportImage()
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Import PDF / CBZ", fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.PictureAsPdf,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onImportDocument()
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Paste Image", fontSize = 13.5.sp) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.ContentPaste,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onPasteImage()
-                            }
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Close Reader / Home",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onCloseReader()
-                            }
-                        )
                     }
                 }
             }
@@ -2494,37 +2713,304 @@ private fun ReaderSlimOmnibar(
     }
 }
 
+private enum class BrowserMenuPage {
+    MAIN,
+    SMART_SCROLL,
+    BOOKMARKS
+}
+
 @Composable
 private fun OmnibarStripAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean,
     tint: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 5.dp)
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
             modifier = Modifier.size(20.dp)
         )
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             color = if (enabled) {
                 MaterialTheme.colorScheme.onSurfaceVariant
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
             }
         )
+    }
+}
+
+@Composable
+private fun TranslationSettingsShortcutButton(
+    onClick: () -> Unit
+) {
+    val isDark = AnnaTheme.colors.isDark
+    val circleBg = if (isDark) Color(0xFF1E3A5F) else MaterialTheme.colorScheme.primaryContainer
+    val gearTint = if (isDark) Color(0xFF93C5FD) else MaterialTheme.colorScheme.primary
+    val badgeBg = if (isDark) Color(0xFF0F172A) else Color(0xFFFFFFFF)
+    val badgeBorder = if (isDark) Color(0xFF64748B) else Color(0xFFCBD5E1)
+    val badgeText = if (isDark) Color(0xFFF8FAFC) else Color(0xFF1E293B)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Translation settings" }
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .offset(y = (-3).dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(circleBg)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Settings,
+                contentDescription = null,
+                tint = gearTint,
+                modifier = Modifier
+                    .offset(x = (-1).dp, y = (-1).dp)
+                    .size(21.dp)
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = (-6).dp, y = (-7).dp)
+                    .size(15.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg)
+                    .border(1.dp, badgeBorder, CircleShape)
+            ) {
+                Text(
+                    text = "文",
+                    fontSize = 8.sp,
+                    lineHeight = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeText,
+                    style = LocalTextStyle.current.copy(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserMenuNavRow(
+    label: String,
+    value: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (!value.isNullOrBlank()) {
+            Text(
+                text = value,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+            modifier = Modifier.size(17.dp)
+        )
+    }
+}
+
+@Composable
+private fun CompactMenuSwitch(
+    checked: Boolean,
+    enabled: Boolean = true
+) {
+    val isDark = AnnaTheme.colors.isDark
+    val targetTrack = when {
+        !enabled && checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        !enabled -> if (isDark) Color(0xFF232C3C) else Color(0xFFE9EEF5)
+        checked -> MaterialTheme.colorScheme.primary
+        isDark -> Color(0xFF2B3548)
+        else -> Color(0xFFE2E8F0)
+    }
+    val targetBorder = when {
+        !enabled -> if (isDark) Color(0xFF475569).copy(alpha = 0.55f) else Color(0xFFCBD5E1)
+        checked -> MaterialTheme.colorScheme.primary
+        isDark -> Color(0xFF64748B)
+        else -> Color(0xFF94A3B8)
+    }
+    val targetThumb = when {
+        !enabled -> if (isDark) Color(0xFF94A3B8) else Color(0xFFF8FAFC)
+        checked -> Color.White
+        isDark -> Color(0xFFCBD5E1)
+        else -> Color.White
+    }
+    val trackColor by animateColorAsState(targetTrack, tween(140), label = "compact_sw_track")
+    val borderColor by animateColorAsState(targetBorder, tween(140), label = "compact_sw_border")
+    val thumbColor by animateColorAsState(targetThumb, tween(140), label = "compact_sw_thumb")
+    val thumbOffset by animateDpAsState(if (checked) 16.dp else 0.dp, tween(140), label = "compact_sw_offset")
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+            .size(width = 38.dp, height = 22.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(1.25.dp, borderColor, CircleShape)
+            .padding(horizontal = 3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(thumbColor)
+        )
+    }
+}
+
+@Composable
+private fun BrowserMenuSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        CompactMenuSwitch(checked = checked)
+    }
+}
+
+@Composable
+private fun BrowserMenuSubHeader(
+    title: String,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onBack)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.ChevronLeft,
+                contentDescription = "Back to Browser menu",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "Browser menu",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Text(
+            text = title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun BrowserMenuOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp)
+            )
+        }
     }
 }
 
@@ -3099,83 +3585,172 @@ private fun EdgeEmojiProgressIndicator(
 }
 
 @Composable
-private fun TranslatedPageToolbar(
-    showingOriginal: Boolean,
-    showReTranslate: Boolean,
-    showSaveToLibrary: Boolean = false,
-    isSavedToLibrary: Boolean = false,
-    onSaveToLibrary: () -> Unit = {},
-    onToggleOriginal: () -> Unit,
-    onReTranslate: () -> Unit,
-    onEdit: () -> Unit,
-    onSave: () -> Unit,
-    onShare: () -> Unit
+private fun DocumentReaderNavBar(
+    currentPageIndex: Int,
+    totalPages: Int,
+    enabled: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onOpenGallery: () -> Unit
 ) {
     Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .height(38.dp)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             TextButton(
-                onClick = onToggleOriginal,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                onClick = onPrev,
+                enabled = enabled && currentPageIndex > 0,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)
             ) {
-                Icon(
-                    Icons.Default.Compare,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(5.dp))
+                Icon(Icons.Default.ChevronLeft, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text("Prev", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            }
+            TextButton(
+                onClick = onOpenGallery,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
                 Text(
-                    text = if (showingOriginal) "Show Translated" else "Original",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    text = "Page ${currentPageIndex + 1} / $totalPages",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            TextButton(
+                onClick = onNext,
+                enabled = enabled && currentPageIndex + 1 < totalPages,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)
             ) {
-                if (showSaveToLibrary) {
-                    TextButton(
-                        onClick = onSaveToLibrary,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.BookmarkAdd,
-                            contentDescription = "Save to Library",
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Save to Library", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                } else if (isSavedToLibrary) {
+                Text("Next", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageVersionsBanner(
+    targetLanguage: String,
+    currentPageShownLanguage: String?,
+    showingOriginal: Boolean,
+    activeHistoryId: Long?,
+    versions: List<TranslationHistoryEntity>,
+    onTranslateToTarget: () -> Unit,
+    onOpenLanguagePicker: () -> Unit,
+    onShowOriginal: () -> Unit,
+    onShowVersion: (TranslationHistoryEntity) -> Unit
+) {
+    val isLegacyTurkish = TranslationConfig.isLegacyTargetLanguage(targetLanguage)
+    val labelCounts = remember(versions) {
+        versions.groupingBy { TranslationConfig.targetLabel(it.targetLanguage) }.eachCount()
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
+        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        if (isLegacyTurkish) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.48f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Turkish is no longer selectable. Choose a supported target language to translate.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onOpenLanguagePicker,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Text("Choose", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else if (currentPageShownLanguage == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Original",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = onTranslateToTarget,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
                     Text(
-                        text = "In Library",
-                        fontSize = 10.5.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        text = "Translate to ${TranslationConfig.targetLabel(targetLanguage)}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (showReTranslate) {
-                    IconButton(onClick = onReTranslate, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Re-translate Page", modifier = Modifier.size(18.dp))
-                    }
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit Regions", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onSave, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.SaveAlt, contentDescription = "Save PNG", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Share, contentDescription = "Share PNG", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        if (versions.isNotEmpty()) {
+            val seenIndex = mutableMapOf<String, Int>()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = showingOriginal || currentPageShownLanguage == null,
+                    onClick = onShowOriginal,
+                    label = { Text("Original", fontSize = 10.5.sp, maxLines = 1) },
+                    modifier = Modifier.height(28.dp)
+                )
+                versions.forEach { entity ->
+                    val baseLabel = TranslationConfig.targetLabel(entity.targetLanguage)
+                    val totalWithLabel = labelCounts[baseLabel] ?: 1
+                    val occurrence = (seenIndex[baseLabel] ?: 0) + 1
+                    seenIndex[baseLabel] = occurrence
+                    val chipText = if (totalWithLabel > 1) "$baseLabel #$occurrence" else baseLabel
+                    val isSelected = !showingOriginal &&
+                        currentPageShownLanguage == entity.targetLanguage &&
+                        (activeHistoryId == null || activeHistoryId == entity.id)
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onShowVersion(entity) },
+                        label = { Text(chipText, fontSize = 10.5.sp, maxLines = 1) },
+                        modifier = Modifier.height(28.dp)
+                    )
                 }
             }
         }
@@ -3265,228 +3840,560 @@ private fun WebPageLoadErrorOverlay(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private fun targetPickerLabel(language: String): String {
+    val native = TranslationConfig.targetLabel(language)
+    return if (native == language || language.isBlank()) native else "$language ($native)"
+}
+
+private enum class QuickSettingsPage {
+    MAIN,
+    TARGET,
+    TONE,
+    SOURCE,
+    READING_ORDER
+}
+
+private fun sourceShortLabel(source: SourceLanguage): String = when (source) {
+    SourceLanguage.AUTO -> "Auto"
+    SourceLanguage.JAPANESE -> "Japanese"
+    SourceLanguage.KOREAN -> "Korean"
+    SourceLanguage.CHINESE -> "Chinese"
+    SourceLanguage.ENGLISH -> "English"
+}
+
+private fun sourcePickerLabel(source: SourceLanguage): String = when (source) {
+    SourceLanguage.AUTO -> "Auto (JP / KR / ZH / EN)"
+    SourceLanguage.JAPANESE -> "Japanese"
+    SourceLanguage.KOREAN -> "Korean"
+    SourceLanguage.CHINESE -> "Chinese"
+    SourceLanguage.ENGLISH -> "English"
+}
+
+private fun readingOrderShortLabel(mode: ReadingDirectionMode): String = when (mode) {
+    ReadingDirectionMode.AUTO -> "Auto"
+    ReadingDirectionMode.MANGA_RTL -> "Manga · RTL"
+    ReadingDirectionMode.WEBTOON_VERTICAL -> "Webtoon"
+    ReadingDirectionMode.COMIC_LTR -> "Comic · LTR"
+}
+
+private fun readingOrderPickerLabel(mode: ReadingDirectionMode): String = when (mode) {
+    ReadingDirectionMode.AUTO -> "Auto"
+    ReadingDirectionMode.MANGA_RTL -> "Manga · Right to left"
+    ReadingDirectionMode.WEBTOON_VERTICAL -> "Webtoon · Top to bottom"
+    ReadingDirectionMode.COMIC_LTR -> "Comic · Left to right"
+}
+
+private fun smartScrollShortLabel(enabled: Boolean, mode: SmartScrollMode): String =
+    if (!enabled) "Off" else when (mode) {
+        SmartScrollMode.AUTO -> "Auto"
+        SmartScrollMode.VERTICAL -> "Vertical"
+        SmartScrollMode.HORIZONTAL -> "Horizontal"
+    }
+
+@Composable
+private fun QuickSettingsGroupCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun QuickSettingsRow(
+    label: String,
+    value: String? = null,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    showChevron: Boolean = true,
+    onClick: () -> Unit
+) {
+    val labelColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    val valueColor = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = valueColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 150.dp)
+            )
+        }
+        if (showChevron) {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = valueColor.copy(alpha = if (enabled) 0.75f else 0.4f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickSettingsSwitchRow(
+    label: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    trailingHint: String? = null,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val isDark = AnnaTheme.colors.isDark
+    val switchColors = SwitchDefaults.colors(
+        uncheckedThumbColor = if (isDark) Color(0xFFCBD5E1) else Color.White,
+        uncheckedTrackColor = if (isDark) Color(0xFF2B3548) else Color(0xFFE2E8F0),
+        uncheckedBorderColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8),
+        disabledUncheckedThumbColor = if (isDark) Color(0xFF94A3B8) else Color(0xFFF8FAFC),
+        disabledUncheckedTrackColor = if (isDark) Color(0xFF232C3C) else Color(0xFFE9EEF5),
+        disabledUncheckedBorderColor = if (isDark) Color(0xFF475569).copy(alpha = 0.55f) else Color(0xFFCBD5E1)
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!trailingHint.isNullOrBlank()) {
+            Text(
+                text = trailingHint,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = null,
+            colors = switchColors
+        )
+    }
+}
+
+@Composable
+private fun QuickSettingsOptionRow(
+    label: String,
+    selected: Boolean,
+    subtitle: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickSettingsSubpageHeader(
+    title: String,
+    onBack: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onBack)
+                .padding(end = 8.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.ChevronLeft,
+                contentDescription = "Back to Translation settings",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Translation settings",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Text(
+            text = title,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+    }
+}
+
+@Composable
+private fun QuickSettingsWarningCard(text: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = text,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuickReaderControlsSheet(
     config: TranslationConfig,
-    activeHost: String,
-    hasSeriesResetAction: Boolean,
+    activeModelLabel: String,
     onUpdateConfig: (TranslationConfig) -> Unit,
-    onToggleSiteAdBlock: () -> Unit,
-    onResetSeriesCast: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var currentPage by remember { mutableStateOf(QuickSettingsPage.MAIN) }
+    val isLegacyTurkish = TranslationConfig.isLegacyTargetLanguage(config.targetLanguage)
+    val unsupportedReason = config.unsupportedReason()
+    val warningMessage = when {
+        isLegacyTurkish -> "Turkish is no longer selectable. Pick a supported target language before translating."
+        unsupportedReason != null -> unsupportedReason
+        else -> null
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.background
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 18.dp)
+                .padding(top = 4.dp, bottom = 22.dp)
         ) {
-            Text(
-                text = "Quick Reader Controls",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Text("Target Language", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TranslationConfig.translationTargets.forEach { lang ->
-                    FilterChip(
-                        selected = config.targetLanguage == lang,
-                        onClick = { onUpdateConfig(config.copy(targetLanguage = lang)) },
-                        label = { Text(if (lang == "Turkish") "Türkçe" else lang, fontSize = 12.sp) }
-                    )
-                }
-            }
-            config.targetError()?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-
-            if (config.targetLanguage == "Hindi") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = config.hindiStyle == "natural",
-                        onClick = { onUpdateConfig(config.copy(hindiStyle = "natural")) },
-                        label = { Text("Natural Hindi", fontSize = 11.sp) }
-                    )
-                    FilterChip(
-                        selected = config.hindiStyle == "colloquial",
-                        onClick = { onUpdateConfig(config.copy(hindiStyle = "colloquial")) },
-                        label = { Text("Colloquial / Slang", fontSize = 11.sp) }
-                    )
-                }
-            }
-
-            Text("Reading Direction", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                ReadingDirectionMode.entries.forEach { dir ->
-                    FilterChip(
-                        selected = config.readingDirectionMode == dir,
-                        onClick = { onUpdateConfig(config.copy(readingDirectionMode = dir)) },
-                        label = { Text(dir.label, fontSize = 11.sp) }
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Smart Comic Scrolling", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (config.smartScrollEnabled) "Enhanced Vertical/Horizontal comic mode ON" else "OFF: Website's original scroll unchanged",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.smartScrollEnabled,
-                    onCheckedChange = { onUpdateConfig(config.copy(smartScrollEnabled = it)) }
-                )
-            }
-
-            if (config.smartScrollEnabled) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    SmartScrollMode.entries.forEach { sMode ->
-                        FilterChip(
-                            selected = config.smartScrollMode == sMode,
-                            onClick = { onUpdateConfig(config.copy(smartScrollMode = sMode)) },
-                            label = { Text(sMode.label, fontSize = 11.sp) }
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-Save Translated Pages", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (config.autoSaveToGallery) "Saves every translated page to Library automatically" else "Manual save mode: keep only pages you tap Save on",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.autoSaveToGallery,
-                    onCheckedChange = { onUpdateConfig(config.copy(autoSaveToGallery = it)) }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Incognito Mode", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        "Switching closes the reader. Temporary files may remain until restart.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.incognitoMode,
-                    onCheckedChange = { onUpdateConfig(config.copy(incognitoMode = it)) }
-                )
-            }
-
-            if (activeHost.isNotBlank()) {
-                val allowSet = remember(config.adBlockAllowlist) {
-                    AdBlocker.parseAllowlist(config.adBlockAllowlist)
-                }
-                val isSiteProtected = config.adBlockEnabled && !AdBlocker.isHostAllowlisted(activeHost, allowSet)
-                Row(
+            AnimatedContent(
+                targetState = currentPage,
+                transitionSpec = {
+                    val forward = targetState != QuickSettingsPage.MAIN
+                    val enterOffset: (Int) -> Int = { full -> if (forward) full / 6 else -full / 6 }
+                    val exitOffset: (Int) -> Int = { full -> if (forward) -full / 6 else full / 6 }
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(180), enterOffset)) togetherWith
+                        (fadeOut(tween(140)) + slideOutHorizontally(tween(140), exitOffset))
+                },
+                label = "translation_settings_page"
+            ) { page ->
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Ad & Popup Blocking ($activeHost)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            if (isSiteProtected) "Active on this website" else "Paused / Allowlisted",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isSiteProtected,
-                        onCheckedChange = {
-                            if (!config.adBlockEnabled) {
-                                onUpdateConfig(config.copy(adBlockEnabled = true))
-                            } else {
-                                onToggleSiteAdBlock()
+                    when (page) {
+                        QuickSettingsPage.MAIN -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Translation settings",
+                                    fontSize = 23.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = activeModelLabel,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(1.dp))
+                                Text(
+                                    text = "Language and tone apply to your next translation.",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (warningMessage != null) {
+                                QuickSettingsWarningCard(warningMessage)
+                            }
+
+                            QuickSettingsGroupCard {
+                                QuickSettingsRow(
+                                    label = "Translate to",
+                                    value = TranslationConfig.targetLabel(config.targetLanguage),
+                                    onClick = { currentPage = QuickSettingsPage.TARGET }
+                                )
+                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                QuickSettingsRow(
+                                    label = "Translation tone",
+                                    value = config.effectiveTone().label,
+                                    onClick = { currentPage = QuickSettingsPage.TONE }
+                                )
+                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                QuickSettingsRow(
+                                    label = "Source language",
+                                    value = sourceShortLabel(config.sourceLanguage),
+                                    onClick = { currentPage = QuickSettingsPage.SOURCE }
+                                )
+                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                QuickSettingsRow(
+                                    label = "Reading order",
+                                    value = readingOrderShortLabel(config.readingDirectionMode),
+                                    onClick = { currentPage = QuickSettingsPage.READING_ORDER }
+                                )
+                            }
+
+                            QuickSettingsGroupCard {
+                                QuickSettingsSwitchRow(
+                                    label = "Auto-save to Library",
+                                    subtitle = if (config.incognitoMode) {
+                                        "Paused while Private mode is on. Your saved preference is kept."
+                                    } else {
+                                        null
+                                    },
+                                    trailingHint = if (config.incognitoMode) "Paused" else null,
+                                    checked = if (config.incognitoMode) false else config.autoSaveToGallery,
+                                    enabled = !config.incognitoMode,
+                                    onCheckedChange = { enableSave ->
+                                        if (!config.incognitoMode) {
+                                            onUpdateConfig(config.copy(autoSaveToGallery = enableSave))
+                                        }
+                                    }
+                                )
                             }
                         }
-                    )
+
+                        QuickSettingsPage.TARGET -> {
+                            QuickSettingsSubpageHeader(
+                                title = "Translate to",
+                                onBack = { currentPage = QuickSettingsPage.MAIN }
+                            )
+
+                            if (isLegacyTurkish) {
+                                QuickSettingsWarningCard(
+                                    "Turkish is no longer selectable. Choose a supported target language below."
+                                )
+                            }
+
+                            QuickSettingsGroupCard {
+                                TranslationConfig.translationTargets.forEachIndexed { idx, lang ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                    QuickSettingsOptionRow(
+                                        label = targetPickerLabel(lang),
+                                        selected = config.targetLanguage == lang,
+                                        onClick = { onUpdateConfig(config.copy(targetLanguage = lang)) }
+                                    )
+                                }
+                            }
+
+                            if (config.targetLanguage == "Hindi") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = config.hindiStyle == "natural",
+                                        onClick = { onUpdateConfig(config.copy(hindiStyle = "natural")) },
+                                        label = { Text("Natural Hindi", fontSize = 12.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = config.hindiStyle == "colloquial",
+                                        onClick = { onUpdateConfig(config.copy(hindiStyle = "colloquial")) },
+                                        label = { Text("Colloquial / Slang", fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Translation versions stay in the Library when you change languages.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+
+                        QuickSettingsPage.TONE -> {
+                            QuickSettingsSubpageHeader(
+                                title = "Translation tone",
+                                onBack = { currentPage = QuickSettingsPage.MAIN }
+                            )
+                            val activeTone = config.effectiveTone()
+                            QuickSettingsGroupCard {
+                                TranslationTone.entries.forEachIndexed { idx, tone ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                    QuickSettingsOptionRow(
+                                        label = tone.label,
+                                        subtitle = tone.examplePreview,
+                                        selected = activeTone == tone,
+                                        onClick = {
+                                            onUpdateConfig(
+                                                config.copy(
+                                                    genreTone = tone.label,
+                                                    isMatureUncensored = tone.isUncensored
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        QuickSettingsPage.SOURCE -> {
+                            QuickSettingsSubpageHeader(
+                                title = "Source language",
+                                onBack = { currentPage = QuickSettingsPage.MAIN }
+                            )
+                            QuickSettingsGroupCard {
+                                SourceLanguage.entries.forEachIndexed { idx, src ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                    QuickSettingsOptionRow(
+                                        label = sourcePickerLabel(src),
+                                        selected = config.sourceLanguage == src,
+                                        onClick = { onUpdateConfig(config.copy(sourceLanguage = src)) }
+                                    )
+                                }
+                            }
+                        }
+
+                        QuickSettingsPage.READING_ORDER -> {
+                            QuickSettingsSubpageHeader(
+                                title = "Reading order",
+                                onBack = { currentPage = QuickSettingsPage.MAIN }
+                            )
+                            QuickSettingsGroupCard {
+                                ReadingDirectionMode.entries.forEachIndexed { idx, dir ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                    QuickSettingsOptionRow(
+                                        label = readingOrderPickerLabel(dir),
+                                        selected = config.readingDirectionMode == dir,
+                                        onClick = { onUpdateConfig(config.copy(readingDirectionMode = dir)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
-
-            Text("App Theme", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppThemeMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = config.appThemeMode == mode,
-                        onClick = { onUpdateConfig(config.copy(appThemeMode = mode)) },
-                        label = { Text(mode.label, fontSize = 12.sp) }
-                    )
-                }
-            }
-
-            if (hasSeriesResetAction) {
-                OutlinedButton(
-                    onClick = {
-                        onResetSeriesCast()
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Reset Series Cast & Gender Memory", fontSize = 12.5.sp)
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
 @Composable
 private fun DraggableReaderActionDockOverlay(
-    isWebMode: Boolean,
     barsShown: Boolean,
     barsAnimFraction: Float,
     bottomOverlayHeightPx: Int,
-    topOverlayHeightPx: Int,
-    totalChapterPages: Int,
-    translatedPages: Int,
-    untranslatedCount: Int,
+    translateAheadEnabled: Boolean,
+    isPreparingNextPage: Boolean,
     selectedCount: Int,
-    isAllSelected: Boolean,
+    translateContentDescription: String,
+    canOpenGallery: Boolean,
+    showSaveToLibrary: Boolean,
+    showDocPageActions: Boolean,
+    canPrevDocPage: Boolean,
+    canNextDocPage: Boolean,
+    onToggleAhead: () -> Unit,
     onOpenGallery: () -> Unit,
-    onToggleAll: () -> Unit,
+    onSaveToLibrary: () -> Unit,
+    onPrevDocPage: () -> Unit,
+    onNextDocPage: () -> Unit,
     onTranslate: () -> Unit,
     onRevealBars: () -> Unit
 ) {
@@ -3528,7 +4435,7 @@ private fun DraggableReaderActionDockOverlay(
 
         val defaultBottomMarginPx = with(density) { 10.dp.toPx() }
         val bottomClearancePx = (bottomOverlayHeightPx * barsAnimFraction) + defaultBottomMarginPx
-        val topSafeMarginPx = (topOverlayHeightPx * barsAnimFraction) + with(density) { 10.dp.toPx() }
+        val topSafeMarginPx = with(density) { 10.dp.toPx() }
         val maxUpwardTravelPx = -(viewportH - topSafeMarginPx - bottomClearancePx - activeControlHeightPx).coerceAtLeast(0f)
         val clampedCustomY = customOffsetYPx.coerceIn(maxUpwardTravelPx, 0f)
         val effectiveYOffsetPx = (clampedCustomY - bottomClearancePx).roundToInt()
@@ -3560,15 +4467,21 @@ private fun DraggableReaderActionDockOverlay(
                     }
             ) {
                 ChapterReaderActionDock(
-                    isWebMode = isWebMode,
-                    totalChapterPages = totalChapterPages,
-                    translatedPages = translatedPages,
-                    untranslatedCount = untranslatedCount,
+                    translateAheadEnabled = translateAheadEnabled,
+                    isPreparingNextPage = isPreparingNextPage,
                     selectedCount = selectedCount,
-                    isAllSelected = isAllSelected,
+                    translateContentDescription = translateContentDescription,
+                    canOpenGallery = canOpenGallery,
+                    showSaveToLibrary = showSaveToLibrary,
+                    showDocPageActions = showDocPageActions,
+                    canPrevDocPage = canPrevDocPage,
+                    canNextDocPage = canNextDocPage,
                     enabled = isExpanded,
+                    onToggleAhead = onToggleAhead,
                     onOpenGallery = onOpenGallery,
-                    onToggleAll = onToggleAll,
+                    onSaveToLibrary = onSaveToLibrary,
+                    onPrevDocPage = onPrevDocPage,
+                    onNextDocPage = onNextDocPage,
                     onTranslate = onTranslate,
                     onCollapse = { userCollapsedManually = true },
                     onVerticalDrag = { deltaY ->
@@ -3643,6 +4556,7 @@ private fun DraggableReaderActionDockOverlay(
                 CollapsedReaderEdgeHandle(
                     snappedRight = snapToRightEdge,
                     selectedCount = selectedCount,
+                    translateAheadEnabled = translateAheadEnabled,
                     enabled = !isExpanded,
                     onClick = {
                         userCollapsedManually = false
@@ -3658,9 +4572,15 @@ private fun DraggableReaderActionDockOverlay(
 private fun CollapsedReaderEdgeHandle(
     snappedRight: Boolean,
     selectedCount: Int,
+    translateAheadEnabled: Boolean,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val isDark = AnnaTheme.colors.isDark
+    val containerColor = if (isDark) Color(0xDF141A24) else Color(0xEFFFFFFF)
+    val borderColor = if (isDark) Color(0x33FFFFFF) else MaterialTheme.colorScheme.outlineVariant
+    val chevronTint = if (isDark) Color(0xFFCBD5E1) else MaterialTheme.colorScheme.onSurfaceVariant
+    val sparkleTint = if (isDark) Color(0xFF60A5FA) else MaterialTheme.colorScheme.primary
     val shape = if (snappedRight) {
         RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
     } else {
@@ -3670,9 +4590,9 @@ private fun CollapsedReaderEdgeHandle(
         onClick = onClick,
         enabled = enabled,
         shape = shape,
-        color = Color(0xD9141A24),
+        color = containerColor,
         shadowElevation = 4.dp,
-        border = BorderStroke(0.75.dp, Color(0x33FFFFFF)),
+        border = BorderStroke(0.75.dp, borderColor),
         modifier = Modifier.height(42.dp)
     ) {
         Row(
@@ -3687,7 +4607,7 @@ private fun CollapsedReaderEdgeHandle(
                 Icon(
                     imageVector = Icons.Default.ChevronLeft,
                     contentDescription = "Expand translation controls",
-                    tint = Color(0xFFCBD5E1),
+                    tint = chevronTint,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -3695,15 +4615,15 @@ private fun CollapsedReaderEdgeHandle(
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
                     contentDescription = "Open translation bar",
-                    tint = Color(0xFF60A5FA),
+                    tint = sparkleTint,
                     modifier = Modifier.size(17.dp)
                 )
-                if (selectedCount > 0) {
+                if (selectedCount > 0 || translateAheadEnabled) {
                     Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF34D399))
+                            .background(if (selectedCount > 0) Color(0xFF34D399) else MaterialTheme.colorScheme.primary)
                     )
                 }
             }
@@ -3711,7 +4631,7 @@ private fun CollapsedReaderEdgeHandle(
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = "Expand translation controls",
-                    tint = Color(0xFFCBD5E1),
+                    tint = chevronTint,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -3721,181 +4641,309 @@ private fun CollapsedReaderEdgeHandle(
 
 @Composable
 private fun ChapterReaderActionDock(
-    isWebMode: Boolean,
-    totalChapterPages: Int,
-    translatedPages: Int,
-    untranslatedCount: Int,
+    translateAheadEnabled: Boolean,
+    isPreparingNextPage: Boolean,
     selectedCount: Int,
-    isAllSelected: Boolean,
+    translateContentDescription: String,
+    canOpenGallery: Boolean,
+    showSaveToLibrary: Boolean,
+    showDocPageActions: Boolean,
+    canPrevDocPage: Boolean,
+    canNextDocPage: Boolean,
     enabled: Boolean,
+    onToggleAhead: () -> Unit,
     onOpenGallery: () -> Unit,
-    onToggleAll: () -> Unit,
+    onSaveToLibrary: () -> Unit,
+    onPrevDocPage: () -> Unit,
+    onNextDocPage: () -> Unit,
     onTranslate: () -> Unit,
     onCollapse: () -> Unit,
     onVerticalDrag: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentOnVerticalDrag by rememberUpdatedState(onVerticalDrag)
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xEA141A24),
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.75.dp, Color(0x2EFFFFFF)),
-        modifier = modifier.then(
-            if (enabled) {
-                Modifier.pointerInput(Unit) {
-                    detectVerticalDragGestures { change, dragAmount ->
-                        change.consume()
-                        currentOnVerticalDrag(dragAmount)
-                    }
-                }
-            } else {
-                Modifier
-            }
-        )
+    var showOverflowMenu by remember { mutableStateOf(false) }
+
+    val isDark = AnnaTheme.colors.isDark
+    val dockContainerColor = if (isDark) Color(0xEA141A24) else Color(0xF0FFFFFF)
+    val dockBorderColor = if (isDark) Color(0x2EFFFFFF) else MaterialTheme.colorScheme.outlineVariant
+    val dockContentColor = if (isDark) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurface
+    val dockMutedColor = if (isDark) Color(0xB3CBD5E1) else MaterialTheme.colorScheme.onSurfaceVariant
+    val splitPillBorderColor = if (isDark) Color(0x3DFFFFFF) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val translateHalfBg = if (isDark) Color(0xCC1E3A5F) else MaterialTheme.colorScheme.primaryContainer
+    val translateHalfFg = if (isDark) Color(0xFFEFF6FF) else MaterialTheme.colorScheme.onPrimaryContainer
+    val translateIconTint = if (isDark) Color(0xFF93C5FD) else MaterialTheme.colorScheme.primary
+    val aheadHalfBg = if (translateAheadEnabled) {
+        MaterialTheme.colorScheme.primary
+    } else if (isDark) {
+        Color(0x22FFFFFF)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+    }
+    val aheadHalfFg = if (translateAheadEnabled) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        dockContentColor
+    }
+    val dividerColor = if (translateAheadEnabled) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+    } else {
+        splitPillBorderColor
+    }
+    val overflowBg = if (isDark) Color(0x1EFFFFFF) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+        AnimatedVisibility(
+            visible = isPreparingNextPage,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140))
         ) {
-            Icon(
-                imageVector = Icons.Default.DragIndicator,
-                contentDescription = "Drag bar vertically",
-                tint = Color(0x99CBD5E1),
-                modifier = Modifier
-                    .padding(horizontal = 2.dp)
-                    .size(15.dp)
-            )
-            if (isWebMode && totalChapterPages > 0) {
-                Surface(
-                    onClick = onOpenGallery,
-                    enabled = enabled,
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0x1EFFFFFF),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PhotoLibrary,
-                            contentDescription = "Chapter Images",
-                            tint = Color(0xFFCBD5E1),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (selectedCount > 0 && !isAllSelected) "Selected" else "Images",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFF1F5F9),
-                            maxLines = 1
-                        )
-                        val countBadgeText = when {
-                            selectedCount > 0 && !isAllSelected -> "$selectedCount/$totalChapterPages"
-                            translatedPages > 0 -> "$translatedPages/$totalChapterPages"
-                            else -> "$totalChapterPages"
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0x333B82F6)
-                        ) {
-                            Text(
-                                text = countBadgeText,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFBFDBFE),
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (untranslatedCount > 1) {
-                    Surface(
-                        onClick = onToggleAll,
-                        enabled = enabled,
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isAllSelected) Color(0x383B82F6) else Color(0x1AFFFFFF),
-                        border = if (isAllSelected) {
-                            BorderStroke(0.8.dp, Color(0x8060A5FA))
-                        } else null,
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DoneAll,
-                                contentDescription = "Select all chapter pages",
-                                tint = if (isAllSelected) Color(0xFF93C5FD) else Color(0xFFCBD5E1),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "All",
-                                fontSize = 12.sp,
-                                fontWeight = if (isAllSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isAllSelected) Color(0xFFEFF6FF) else Color(0xFFF1F5F9),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-
             Surface(
-                onClick = onTranslate,
-                enabled = enabled,
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xCC1E3A5F),
-                border = BorderStroke(0.8.dp, Color(0x7360A5FA)),
-                modifier = Modifier.height(32.dp)
+                shape = RoundedCornerShape(12.dp),
+                color = dockContainerColor,
+                border = BorderStroke(0.75.dp, dockBorderColor),
+                shadowElevation = 2.dp
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(horizontal = 11.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = Color(0xFF93C5FD),
-                        modifier = Modifier.size(13.5.dp)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(10.dp),
+                        strokeWidth = 1.5.dp,
+                        color = translateIconTint
                     )
-                    val translateLabel = when {
-                        !isWebMode -> "Translate"
-                        selectedCount > 0 -> "Translate ($selectedCount)"
-                        else -> "Translate"
-                    }
                     Text(
-                        text = translateLabel,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFEFF6FF),
+                        text = "Preparing next page…",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = dockContentColor,
                         maxLines = 1
                     )
                 }
             }
+        }
 
-            Surface(
-                onClick = onCollapse,
-                enabled = enabled,
-                shape = CircleShape,
-                color = Color(0x1EFFFFFF),
-                modifier = Modifier.size(28.dp)
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = dockContainerColor,
+            shadowElevation = 6.dp,
+            border = BorderStroke(0.75.dp, dockBorderColor),
+            modifier = Modifier.then(
+                if (enabled) {
+                    Modifier.pointerInput(Unit) {
+                        detectVerticalDragGestures { change, dragAmount ->
+                            change.consume()
+                            currentOnVerticalDrag(dragAmount)
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 5.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Hide bar to edge",
-                        tint = Color(0xFFCBD5E1),
-                        modifier = Modifier.size(16.dp)
-                    )
+                Icon(
+                    imageVector = Icons.Default.DragIndicator,
+                    contentDescription = "Drag bar vertically",
+                    tint = dockMutedColor,
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .size(16.dp)
+                )
+
+                // Split pill button: Translate | Ahead
+                Surface(
+                    shape = RoundedCornerShape(17.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(0.8.dp, splitPillBorderColor),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .background(translateHalfBg)
+                                .clickable(
+                                    enabled = enabled,
+                                    onClickLabel = translateContentDescription,
+                                    onClick = onTranslate
+                                )
+                                .padding(start = 10.dp, end = 9.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = translateContentDescription,
+                                tint = translateIconTint,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (selectedCount > 0) "Translate ($selectedCount)" else "Translate",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = translateHalfFg,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(dividerColor)
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .background(aheadHalfBg)
+                                .clickable(
+                                    enabled = enabled,
+                                    onClickLabel = if (translateAheadEnabled) "Disable Translate Ahead" else "Enable Translate Ahead",
+                                    onClick = onToggleAhead
+                                )
+                                .padding(start = 8.dp, end = 10.dp)
+                        ) {
+                            if (translateAheadEnabled) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = aheadHalfFg,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            Text(
+                                text = "Ahead",
+                                fontSize = 12.sp,
+                                fontWeight = if (translateAheadEnabled) FontWeight.SemiBold else FontWeight.Medium,
+                                color = aheadHalfFg,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                Box {
+                    Surface(
+                        onClick = { showOverflowMenu = true },
+                        enabled = enabled,
+                        shape = CircleShape,
+                        color = overflowBg,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = "More reader actions",
+                                tint = dockContentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Page gallery", fontSize = 13.5.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            enabled = canOpenGallery,
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenGallery()
+                            }
+                        )
+                        if (showSaveToLibrary) {
+                            DropdownMenuItem(
+                                text = { Text("Save to Library", fontSize = 13.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.BookmarkAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSaveToLibrary()
+                                }
+                            )
+                        }
+                        if (showDocPageActions) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            DropdownMenuItem(
+                                text = { Text("Previous page", fontSize = 13.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronLeft,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                enabled = canPrevDocPage,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onPrevDocPage()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Next page", fontSize = 13.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                enabled = canNextDocPage,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onNextDocPage()
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = { Text("Hide toolbar", fontSize = 13.5.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onCollapse()
+                            }
+                        )
+                    }
                 }
             }
         }
